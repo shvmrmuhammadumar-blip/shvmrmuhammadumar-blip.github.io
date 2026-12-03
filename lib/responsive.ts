@@ -5,16 +5,20 @@ export type MarketGridMetrics = {
   cardWidth: number;
 };
 
-export function getAppContentWidth(viewportWidth: number, insideTabShell: boolean) {
-  const shellInset = insideTabShell
-    ? viewportWidth >= 1280
-      ? 236
-      : viewportWidth >= 900
-        ? 76
-        : 0
-    : 0;
+export function getAppSidebarWidth(viewportWidth: number, insideTabShell: boolean) {
+  if (!insideTabShell || viewportWidth < 900) return 0;
 
-  return Math.max(0, viewportWidth - shellInset);
+  // Expand the navigation rail progressively instead of jumping from
+  // 76px to 236px at one breakpoint while the browser is being resized.
+  const progress = Math.min(1, Math.max(0, (viewportWidth - 900) / 380));
+  return 76 + progress * 160;
+}
+
+export function getAppContentWidth(viewportWidth: number, insideTabShell: boolean) {
+  return Math.max(
+    0,
+    viewportWidth - getAppSidebarWidth(viewportWidth, insideTabShell),
+  );
 }
 
 export function getStudioBodyWidth(appContentWidth: number) {

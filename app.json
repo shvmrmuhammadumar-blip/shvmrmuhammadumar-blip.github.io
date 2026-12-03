@@ -62,6 +62,6 @@
       "output": "single",
       "favicon": "./public/favicon.png"
     },
-    "experiments": {}
+    "experiments": { "baseUrl": "/lumo" }
   }
 }

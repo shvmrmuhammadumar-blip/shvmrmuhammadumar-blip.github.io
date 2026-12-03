@@ -1809,7 +1809,8 @@ export default function Chat() {
                                 }
                               }}
                             />
-                          ) : null}                          {!isSharedPost && !!item.body?.trim() && (
+                          ) : null}
+                          {!isSharedPost && !!item.body?.trim() && (
                             <Text
                               style={[
                                 lumoStyles.messageText,

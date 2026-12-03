@@ -28,8 +28,12 @@ const fallback = `<!doctype html>
   <title>LUMO</title>
   <script>
     (function () {
+      var pagesBase = '/lumo';
       var requestedPath = window.location.pathname + window.location.search + window.location.hash;
-      window.location.replace('/?__lumo_route=' + encodeURIComponent(requestedPath));
+      var appPath = requestedPath.indexOf(pagesBase) === 0
+        ? requestedPath
+        : pagesBase + (requestedPath.charAt(0) === '/' ? requestedPath : '/' + requestedPath);
+      window.location.replace(pagesBase + '/?__lumo_route=' + encodeURIComponent(appPath));
     })();
   </script>
 </head>

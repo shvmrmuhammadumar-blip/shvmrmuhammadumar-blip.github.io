@@ -17,6 +17,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { colors } from '../../lib/theme';
+import { getAppSidebarWidth } from '../../lib/responsive';
 import { usePreferences } from '../../lib/preferences';
 import { t } from '../../lib/localization';
 import { useAuth } from '../../lib/auth';
@@ -302,6 +303,8 @@ export default function TabsLayout() {
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isDesktop = windowWidth >= 1280;
   const isTablet = windowWidth >= 900;
+  const sidebarWidth = getAppSidebarWidth(windowWidth, true);
+  const showSidebarLabels = windowWidth >= 1170;
   const isCompactPhone = windowWidth < 380;
   const notifSheetMaxHeight = Math.min(
     windowHeight * (isDesktop ? 0.84 : 0.9),
@@ -588,29 +591,39 @@ export default function TabsLayout() {
     <>
       <View style={[lumoStyles.appFrame, { backgroundColor: palette.bg }]}>
         {isTablet ? (
-          <View style={[lumoStyles.sidebar, !isDesktop && lumoStyles.sidebarCompact, { backgroundColor: palette.surface, borderRightColor: palette.border }]}>
+          <View
+            style={[
+              lumoStyles.sidebar,
+              !showSidebarLabels && lumoStyles.sidebarCompact,
+              {
+                width: sidebarWidth,
+                backgroundColor: palette.surface,
+                borderRightColor: palette.border,
+              },
+            ]}
+          >
             <Pressable style={lumoStyles.sidebarBrand} onPress={() => navigateTo('/')} accessibilityRole="button" accessibilityLabel="Lumo home">
               <Image source={require('../../assets/lumo-mark.png')} style={lumoStyles.sidebarMark} contentFit="contain" />
-              {isDesktop ? <Text style={lumoStyles.sidebarBrandText}>Lumo</Text> : null}
+              {showSidebarLabels ? <Text style={lumoStyles.sidebarBrandText}>Lumo</Text> : null}
             </Pressable>
             <ScrollView contentContainerStyle={lumoStyles.sidebarScroll} showsVerticalScrollIndicator={false}>
-              <Text style={lumoStyles.sidebarSection}>{isDesktop ? t(locale, 'Your space').toUpperCase() : ''}</Text>
+              <Text style={lumoStyles.sidebarSection}>{showSidebarLabels ? t(locale, 'Your space').toUpperCase() : ''}</Text>
               {localizedNavigation.filter((item) => item.section === 'main').map((item) => {
                 const selected = activePath === item.path || (item.path === '/' && activePath === '/');
                 return (
                   <Pressable key={item.label} onPress={() => navigateTo(item.path)} style={[lumoStyles.sidebarItem, selected && lumoStyles.sidebarItemSelected]} accessibilityRole="button" accessibilityLabel={item.translatedLabel} accessibilityState={{ selected }}>
                     <Ionicons name={item.icon} size={20} color={selected ? palette.accentStrong : palette.muted} />
-                    {isDesktop ? <Text style={[lumoStyles.sidebarLabel, selected && lumoStyles.sidebarLabelSelected]}>{item.translatedLabel}</Text> : null}
+                    {showSidebarLabels ? <Text style={[lumoStyles.sidebarLabel, selected && lumoStyles.sidebarLabelSelected]}>{item.translatedLabel}</Text> : null}
                   </Pressable>
                 );
               })}
-              <Text style={lumoStyles.sidebarSection}>{isDesktop ? t(locale, 'More from Lumo').toUpperCase() : ''}</Text>
+              <Text style={lumoStyles.sidebarSection}>{showSidebarLabels ? t(locale, 'More from Lumo').toUpperCase() : ''}</Text>
               {localizedNavigation.filter((item) => item.section === 'more').map((item) => {
                 const selected = activePath === item.path;
                 return (
                   <Pressable key={item.label} onPress={() => navigateTo(item.path)} style={[lumoStyles.sidebarItem, selected && lumoStyles.sidebarItemSelected]} accessibilityRole="button" accessibilityLabel={item.translatedLabel} accessibilityState={{ selected }}>
                     <Ionicons name={item.icon} size={20} color={selected ? palette.accentStrong : palette.muted} />
-                    {isDesktop ? <Text style={[lumoStyles.sidebarLabel, selected && lumoStyles.sidebarLabelSelected]}>{item.translatedLabel}</Text> : null}
+                    {showSidebarLabels ? <Text style={[lumoStyles.sidebarLabel, selected && lumoStyles.sidebarLabelSelected]}>{item.translatedLabel}</Text> : null}
                   </Pressable>
                 );
               })}
