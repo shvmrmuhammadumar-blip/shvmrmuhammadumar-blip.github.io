@@ -1,6 +1,8 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
-const indexPath = 'dist/index.html';
+const outputDirectory = process.argv[2] || 'dist';
+const indexPath = join(outputDirectory, 'index.html');
 let html = await readFile(indexPath, 'utf8');
 
 const restoreRoute = `<script>
@@ -40,4 +42,16 @@ const fallback = `<!doctype html>
 <body></body>
 </html>`;
 
-await writeFile('dist/404.html', fallback, 'utf8');
+await writeFile(join(outputDirectory, '404.html'), fallback, 'utf8');
+
+// GitHub Pages serves the repository site at its root. Put the Expo export
+// under /lumo so the configured baseUrl and the requested public URL match.
+const appDirectory = join(outputDirectory, 'lumo');
+await mkdir(appDirectory, { recursive: true });
+for (const entry of await readdir(outputDirectory, { withFileTypes: true })) {
+  if (entry.name === '404.html' || entry.name === 'lumo') continue;
+  const sourcePath = join(outputDirectory, entry.name);
+  const targetPath = join(appDirectory, entry.name);
+  await cp(sourcePath, targetPath, { recursive: true, force: true });
+  await rm(sourcePath, { recursive: true, force: true });
+}
