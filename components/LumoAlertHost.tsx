@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import type { AlertButton } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { subscribeAlert, type AlertPayload } from "../lib/alert";
 import { colors } from "../lib/theme";
 import { useThemedStyles, resolveThemeColor } from "../lib/theme-styles";

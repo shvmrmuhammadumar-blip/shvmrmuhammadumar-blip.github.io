@@ -21,9 +21,12 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { useFocusEffect, useRouter, useSegments } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 
 import Avatar from "./Avatar";
+import { ProfileCosmeticFrame } from "./ProfileCosmeticFrame";
+import { getEquippedProfileFrame, type ProfileFrame } from "../lib/profile-cosmetics";
+import ProfileQrModal from "./ProfileQrModal";
 import LumoLikeIcon from "./LumoLikeIcon";
 import PostCommentsSheet from "./PostCommentsSheet";
 import LumoVideoPlayer from "./LumoVideoPlayer";
@@ -40,21 +43,28 @@ import { getProfileLayoutMetrics } from "../lib/responsive";
 import { useThemedStyles, resolveThemeColor } from "../lib/theme-styles";
 import { usePreferences } from "../lib/preferences";
 import { t } from "../lib/localization";
+import { getUserFacingError } from "../lib/user-facing-error";
+import {
+  DEFAULT_PROFILE_STUDIO_SETTINGS,
+  PROFILE_STUDIO_ACCENTS,
+  PROFILE_STUDIO_THEMES,
+  getProfileStudioSettings,
+} from "../lib/profile-studio";
 
 
 const C = {
-  bg: "#090C12",
-  mediaBg: "#010101",
-  panel: "#12161C",
-  panel2: "#1A2029",
-  border: "#2B3440",
-  text: "#F2F5F7",
-  muted: "#9AA5B2",
-  lime: "#B9C7D6",
-  limeDark: "#252D16",
-  danger: "#FF6478",
-  white: "#FFFFFF",
-  overlay: "rgba(0,0,0,0.68)",
+  get bg() { return colors.bg; },
+  get mediaBg() { return colors.mediaBg; },
+  get panel() { return colors.surface; },
+  get panel2() { return colors.surfaceRaised; },
+  get border() { return colors.border; },
+  get text() { return colors.text; },
+  get muted() { return colors.muted; },
+  get lime() { return colors.accent; },
+  get limeDark() { return colors.accentDark; },
+  get danger() { return colors.danger; },
+  get white() { return colors.mediaText; },
+  get overlay() { return colors.overlay; },
 };
 
 type Thumb = {
@@ -92,16 +102,7 @@ type PostRow = {
 type ConnectionMode = "followers" | "following";
 
 function getErrorMessage(error: unknown) {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "message" in error &&
-    typeof error.message === "string"
-  ) {
-    return error.message;
-  }
-
-  return "Something went wrong. Please try again.";
+  return getUserFacingError(error, { context: 'generic', operation: 'profile action' });
 }
 
 function formatNumber(value: number) {
@@ -166,6 +167,28 @@ export default function ProfileView({ userId }: { userId: string }) {
   const [connectionsLoading, setConnectionsLoading] = useState(false);
 
   const [bioExpanded, setBioExpanded] = useState(false);
+  const [profileQrVisible, setProfileQrVisible] = useState(false);
+  const [profileStudio, setProfileStudio] = useState(DEFAULT_PROFILE_STUDIO_SETTINGS);
+  const [equippedCosmeticFrame, setEquippedCosmeticFrame] = useState<ProfileFrame | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    void getEquippedProfileFrame(userId)
+      .then((frame) => { if (active) setEquippedCosmeticFrame(frame); })
+      .catch(() => { if (active) setEquippedCosmeticFrame(null); });
+    return () => { active = false; };
+  }, [userId]);
+
+  React.useEffect(() => {
+    let active = true;
+    void getProfileStudioSettings(userId).then((settings) => {
+      if (active) setProfileStudio(settings);
+    });
+    return () => { active = false; };
+  }, [userId]);
+
+  const profileStudioTheme = PROFILE_STUDIO_THEMES[profileStudio.theme];
+  const profileStudioAccent = PROFILE_STUDIO_ACCENTS[profileStudio.accent].color;
   const [myPlatformRoles, setMyPlatformRoles] = useState<PlatformRole[]>([]);
   const [profilePlatformRoles, setProfilePlatformRoles] = useState<PlatformRole[]>([]);
   const [isPremiumProfile, setIsPremiumProfile] = useState(false);
@@ -943,16 +966,22 @@ export default function ProfileView({ userId }: { userId: string }) {
   };
 
   const currentPosts = useMemo(() => {
-    if (activeTab === "saved") return savedPosts;
-    if (activeTab === "reels") {
-      return posts.filter(
-        (post) => post.media_type === "video" || Boolean(post.video_url),
-      );
+    const items = activeTab === "saved"
+      ? savedPosts
+      : activeTab === "reels"
+        ? posts.filter((post) => post.media_type === "video" || Boolean(post.video_url))
+        : posts.filter((post) => post.media_type !== "video" && !post.video_url);
+
+    if (!isMe || activeTab === "saved" || profileStudio.pinnedPostIds.length === 0) {
+      return items;
     }
-    return posts.filter(
-      (post) => post.media_type !== "video" && !post.video_url,
-    );
-  }, [activeTab, posts, savedPosts]);
+
+    const pinned = profileStudio.pinnedPostIds
+      .map((id) => items.find((post) => post.id === id))
+      .filter((post): post is Thumb => Boolean(post));
+    const pinnedIds = new Set(pinned.map((post) => post.id));
+    return [...pinned, ...items.filter((post) => !pinnedIds.has(post.id))];
+  }, [activeTab, posts, savedPosts, isMe, profileStudio.pinnedPostIds]);
 
   const postRows = useMemo<PostRow[]>(() => {
     const rows: PostRow[] = [];
@@ -974,10 +1003,58 @@ export default function ProfileView({ userId }: { userId: string }) {
   );
   const { desktopProfile: isDesktopProfile, widePost: isWidePost, tileWidth } = profileLayout;
 
+  const renderProfileStudioCover = (coverHeight: number) => {
+    if (profileStudio.cover === "none") return null;
+    const letter = (profile?.full_name?.trim()?.[0] || profile?.username?.trim()?.[0] || "L").toUpperCase();
+    return (
+      <View
+        style={{
+          height: coverHeight,
+          borderRadius: 15,
+          overflow: "hidden",
+          justifyContent: "flex-end",
+          paddingHorizontal: 14,
+          paddingVertical: 11,
+          marginBottom: 14,
+          backgroundColor: profileStudioTheme.cover,
+          borderWidth: 1,
+          borderColor: "rgba(255,255,255,0.10)",
+        }}
+      >
+        {profileStudio.cover === "horizon" && (
+          <>
+            <View style={{ position: "absolute", right: -25, top: -coverHeight * 0.72, width: coverHeight * 1.9, height: coverHeight * 1.9, borderRadius: 999, backgroundColor: profileStudioTheme.coverAccent, opacity: 0.85 }} />
+            <View style={{ position: "absolute", right: 24, bottom: -coverHeight * 0.82, width: coverHeight * 1.8, height: coverHeight * 0.9, borderRadius: 999, backgroundColor: profileStudioAccent, opacity: 0.22, transform: [{ rotate: "-14deg" }] }} />
+          </>
+        )}
+        {profileStudio.cover === "monogram" && (
+          <Text style={{ position: "absolute", right: 12, top: -coverHeight * 0.46, fontSize: coverHeight * 1.55, lineHeight: coverHeight * 1.8, fontWeight: "900", color: profileStudioTheme.coverAccent, opacity: 0.9 }}>{letter}</Text>
+        )}
+        {profileStudio.cover === "grid" && (
+          <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, flexDirection: "row", opacity: 0.24 }}>
+            {Array.from({ length: 8 }, (_, index) => <View key={index} style={{ flex: 1, borderRightWidth: 1, borderColor: profileStudioTheme.coverMuted }} />)}
+          </View>
+        )}
+        <Text style={{ color: profileStudioTheme.coverMuted, fontSize: 8, fontWeight: "900", letterSpacing: 1.5 }}>LUMO / PROFILE</Text>
+        <Text style={{ color: profileStudioTheme.coverText, fontSize: 13, fontWeight: "900", marginTop: 3 }}>YOUR SPACE</Text>
+      </View>
+    );
+  };
+
   const identityPanel = (
     <View style={lumoStyles.desktopIdentityPanel}>
       <View style={lumoStyles.desktopPanelTop}>
         <Text style={lumoStyles.desktopPanelHeading}>Profile</Text>
+        {isMe && (
+          <Pressable
+            style={lumoStyles.desktopSettingsBtn}
+            onPress={() => router.push("/profile-studio" as never)}
+            accessibilityRole="button"
+            accessibilityLabel="Customize profile design"
+          >
+            <Ionicons name="color-palette-outline" size={18} color={C.text} />
+          </Pressable>
+        )}
         {isMe && (
           <Pressable
             style={lumoStyles.desktopSettingsBtn}
@@ -989,30 +1066,39 @@ export default function ProfileView({ userId }: { userId: string }) {
         )}
       </View>
 
-      <View style={lumoStyles.desktopAvatarFrame}>
-        <Avatar
-          uri={profile?.avatar_url}
-          name={profile?.username ?? ""}
-          size={88}
-          hasStory={false}
-        />
-        {isMe && (
-          <View style={lumoStyles.avatarAddBadge}>
-            <Ionicons name="add" size={13} color={C.bg} />
-          </View>
-        )}
-      </View>
+      {renderProfileStudioCover(82)}
 
-      <View style={lumoStyles.desktopNameRow}>
-        <Text style={lumoStyles.desktopFullName} numberOfLines={2}>
-          {profile?.full_name || profile?.username || "Lumo member"}
-        </Text>
-        {isPremiumProfile && (
-          <Ionicons name="checkmark-circle" size={19} color={resolveThemeColor("#3998FF", "color")} />
-        )}
+      <View style={lumoStyles.desktopIdentityHeroRow}>
+        <View style={[lumoStyles.desktopAvatarFrame, profileStudio.avatarRing !== "none" && { borderWidth: profileStudio.avatarRing === "double" ? 3 : 2, borderColor: profileStudioAccent }]}>
+          {equippedCosmeticFrame ? (
+            <ProfileCosmeticFrame slug={equippedCosmeticFrame.slug} size={98}>
+              <Avatar uri={profile?.avatar_url} name={profile?.username ?? ""} size={82} hasStory={false} />
+            </ProfileCosmeticFrame>
+          ) : (
+            <Avatar uri={profile?.avatar_url} name={profile?.username ?? ""} size={80} hasStory={false} />
+          )}
+          {isMe && (
+            <View style={lumoStyles.avatarAddBadge}>
+              <Ionicons name="add" size={13} color={C.bg} />
+            </View>
+          )}
+        </View>
+
+        <View style={lumoStyles.desktopIdentityCopy}>
+          <View style={lumoStyles.desktopNameRow}>
+            <Text style={lumoStyles.desktopFullName} numberOfLines={2}>
+              {profile?.full_name || profile?.username || "Lumo member"}
+            </Text>
+            {isPremiumProfile && (
+              <Ionicons name="checkmark-circle" size={19} color={resolveThemeColor(colors.verified, "color")} />
+            )}
+          </View>
+          <Text style={lumoStyles.desktopHandle}>@{profile?.username ?? "user"}</Text>
+          <View style={lumoStyles.desktopIdentityTagWrap}>
+            <Text style={lumoStyles.desktopIdentityTag}>{profileRoleLabel} ACCOUNT</Text>
+          </View>
+        </View>
       </View>
-      <Text style={lumoStyles.desktopHandle}>@{profile?.username ?? "user"}</Text>
-      <Text style={lumoStyles.desktopIdentityTag}>{profileRoleLabel} ACCOUNT</Text>
 
       {!!profile?.bio && (
         <View style={lumoStyles.desktopBioArea}>
@@ -1072,34 +1158,48 @@ export default function ProfileView({ userId }: { userId: string }) {
       {isMe ? (
         <View style={lumoStyles.desktopOwnActions}>
           <Pressable
-            style={[lumoStyles.desktopPrimaryAction, lumoStyles.desktopOwnPrimaryAction]}
+            style={[lumoStyles.desktopPrimaryAction, lumoStyles.desktopOwnPrimaryAction, { backgroundColor: profileStudioAccent }]}
             onPress={() => router.push("/edit-profile")}
             accessibilityRole="button"
+            accessibilityLabel="Edit profile"
           >
-            <Ionicons name="create-outline" size={17} color={C.bg} />
-            <Text style={lumoStyles.desktopPrimaryText}>CHANGE PROFILE</Text>
+            <Ionicons name="create-outline" size={16} color={C.bg} />
+            <Text style={lumoStyles.desktopPrimaryText}>EDIT PROFILE</Text>
           </Pressable>
-          <View style={lumoStyles.desktopActionSecondaryRow}>
-            <Pressable
-              style={lumoStyles.desktopSecondaryAction}
-              onPress={() => router.push("/switch-profile")}
-              accessibilityRole="button"
-              accessibilityLabel="Switch profile"
-            >
-              <Ionicons name="repeat-outline" size={16} color={C.text} />
-              <Text style={lumoStyles.desktopSecondaryText}>SWITCH PROFILE</Text>
-            </Pressable>
-            <Pressable
-              style={lumoStyles.desktopIconAction}
-              onPress={() => void Share.share({
-                message: `Check out @${profile?.username ?? "user"} on Lumo!`,
-              })}
-              accessibilityRole="button"
-              accessibilityLabel="Share profile"
-            >
-              <Ionicons name="share-outline" size={19} color={C.text} />
-            </Pressable>
-          </View>
+          <Pressable
+            style={[lumoStyles.desktopIconAction, lumoStyles.desktopOwnIconAction]}
+            onPress={() => setProfileQrVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Show profile QR"
+          >
+            <Ionicons name="qr-code-outline" size={18} color={C.text} />
+          </Pressable>
+          <Pressable
+            style={[lumoStyles.desktopIconAction, lumoStyles.desktopOwnIconAction]}
+            onPress={() => router.push("/your-space")}
+            accessibilityRole="button"
+            accessibilityLabel="Open Your Space"
+          >
+            <Ionicons name="layers-outline" size={18} color={C.text} />
+          </Pressable>
+          <Pressable
+            style={[lumoStyles.desktopIconAction, lumoStyles.desktopOwnIconAction]}
+            onPress={() => router.push("/switch-profile")}
+            accessibilityRole="button"
+            accessibilityLabel="Switch profile"
+          >
+            <Ionicons name="repeat-outline" size={18} color={C.text} />
+          </Pressable>
+          <Pressable
+            style={[lumoStyles.desktopIconAction, lumoStyles.desktopOwnIconAction]}
+            onPress={() => void Share.share({
+              message: `Check out @${profile?.username ?? "user"} on Lumo!`,
+            })}
+            accessibilityRole="button"
+            accessibilityLabel="Share profile"
+          >
+            <Ionicons name="share-outline" size={18} color={C.text} />
+          </Pressable>
         </View>
       ) : (
         <View style={lumoStyles.desktopActions}>
@@ -1140,6 +1240,8 @@ export default function ProfileView({ userId }: { userId: string }) {
           </Pressable>
         </View>
       )}
+
+
       {canManageMemberRoles && !isMe && (
         <View style={lumoStyles.platformRolePanel}>
           <View style={lumoStyles.platformRoleInfo}>
@@ -1239,6 +1341,17 @@ export default function ProfileView({ userId }: { userId: string }) {
           <Ionicons name="chevron-down" size={15} color={C.text} />
         </View>
 
+        {isMe && (
+          <Pressable
+            style={lumoStyles.settingsMenuBtn}
+            onPress={() => router.push("/profile-studio" as never)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Customize profile design"
+          >
+            <Ionicons name="color-palette-outline" size={22} color={C.text} />
+          </Pressable>
+        )}
         <Pressable
           style={lumoStyles.settingsMenuBtn}
           onPress={() => router.push("/settings")}
@@ -1250,15 +1363,18 @@ export default function ProfileView({ userId }: { userId: string }) {
         </Pressable>
       </View>
 
+      {renderProfileStudioCover(72)}
+
       {/* Avatar & Stats */}
       <View style={lumoStyles.identityStatsRow}>
-        <View style={[lumoStyles.avatarWrap, lumoStyles.avatarRing]}>
-          <Avatar
-            uri={profile?.avatar_url}
-            name={profile?.username ?? ""}
-            size={width >= 900 ? 96 : 76}
-            hasStory={false}
-          />
+        <View style={[lumoStyles.avatarWrap, lumoStyles.avatarRing, profileStudio.avatarRing !== "none" && { borderWidth: profileStudio.avatarRing === "double" ? 3 : 2, borderColor: profileStudioAccent }]}>
+          {equippedCosmeticFrame ? (
+            <ProfileCosmeticFrame slug={equippedCosmeticFrame.slug} size={width >= 900 ? 114 : 94}>
+              <Avatar uri={profile?.avatar_url} name={profile?.username ?? ""} size={width >= 900 ? 98 : 78} hasStory={false} />
+            </ProfileCosmeticFrame>
+          ) : (
+            <Avatar uri={profile?.avatar_url} name={profile?.username ?? ""} size={width >= 900 ? 96 : 76} hasStory={false} />
+          )}
           {isMe && (
             <View style={lumoStyles.avatarAddBadge}>
               <Ionicons name="add" size={13} color={C.bg} />
@@ -1334,19 +1450,40 @@ export default function ProfileView({ userId }: { userId: string }) {
         {isMe ? (
           <>
             <Pressable
-              style={lumoStyles.editBtn}
+              style={[lumoStyles.editBtn, { backgroundColor: profileStudioAccent }]}
               onPress={() => router.push("/edit-profile")}
+              accessibilityRole="button"
+              accessibilityLabel="Edit profile"
             >
-              <Text style={lumoStyles.editBtnText}>Change Profile</Text>
+              <Ionicons name="create-outline" size={16} color={C.bg} />
+              <Text style={lumoStyles.editBtnText}>Edit profile</Text>
             </Pressable>
             <Pressable
-              style={lumoStyles.switchProfileBtn}
+              style={lumoStyles.iconBtn}
+              onPress={() => setProfileQrVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Show profile QR"
+              hitSlop={6}
+            >
+              <Ionicons name="qr-code-outline" size={18} color={C.text} />
+            </Pressable>
+            <Pressable
+              style={lumoStyles.iconBtn}
+              onPress={() => router.push("/your-space")}
+              accessibilityRole="button"
+              accessibilityLabel="Open Your Space"
+              hitSlop={6}
+            >
+              <Ionicons name="layers-outline" size={18} color={C.text} />
+            </Pressable>
+            <Pressable
+              style={lumoStyles.iconBtn}
               onPress={() => router.push("/switch-profile")}
               accessibilityRole="button"
               accessibilityLabel="Switch profile"
+              hitSlop={6}
             >
-              <Ionicons name="repeat-outline" size={16} color={C.text} />
-              <Text style={lumoStyles.switchProfileBtnText}>Switch Profile</Text>
+              <Ionicons name="repeat-outline" size={18} color={C.text} />
             </Pressable>
             <Pressable
               style={lumoStyles.iconBtn}
@@ -1355,6 +1492,8 @@ export default function ProfileView({ userId }: { userId: string }) {
                   message: `Check out @${profile?.username ?? "user"} on Lumo!`,
                 });
               }}
+              accessibilityRole="button"
+              accessibilityLabel="Share profile"
               hitSlop={6}
             >
               <Ionicons name="share-outline" size={18} color={C.text} />
@@ -1409,6 +1548,8 @@ export default function ProfileView({ userId }: { userId: string }) {
           </>
         )}
       </View>
+
+
 
       {canManageMemberRoles && !isMe && (
         <View style={lumoStyles.platformRolePanel}>
@@ -1542,6 +1683,11 @@ export default function ProfileView({ userId }: { userId: string }) {
               contentFit="cover"
               transition={180}
             />
+            {isMe && profileStudio.pinnedPostIds.includes(post.id) && (
+              <View style={{ position: "absolute", top: 8, right: 8, width: 26, height: 26, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: profileStudioAccent, borderWidth: 1, borderColor: "rgba(5,8,12,0.2)" }}>
+                <Ionicons name="pin" size={13} color="#10161C" />
+              </View>
+            )}
             {activeTab === "reels" && (
               <View style={lumoStyles.reelsBadge}>
                 <Ionicons name="play" size={12} color={colors.mediaText} />
@@ -1600,7 +1746,7 @@ export default function ProfileView({ userId }: { userId: string }) {
             />
           </View>
           <View style={lumoStyles.videoCornerLabel}>
-            <Ionicons name="videocam" size={12} color={resolveThemeColor("#CBDD9B", "color")} />
+            <Ionicons name="videocam" size={12} color={resolveThemeColor(colors.accent, "color")} />
             <Text style={lumoStyles.imageCornerLabelText}>LUMO MOTION</Text>
           </View>
           <Pressable
@@ -1652,7 +1798,7 @@ export default function ProfileView({ userId }: { userId: string }) {
               { opacity: heartOpacity, transform: [{ scale: heartScale }] },
             ]}
           >
-            <LumoLikeIcon size={92} active color="#E7EDF4" />
+            <LumoLikeIcon size={92} active color={colors.like} />
           </Animated.View>
         </Pressable>
       </View>
@@ -1837,6 +1983,14 @@ export default function ProfileView({ userId }: { userId: string }) {
         windowSize={7}
       />
       )}
+      {isMe && profile ? (
+        <ProfileQrModal
+          visible={profileQrVisible}
+          userId={userId}
+          username={profile.username ?? "user"}
+          onClose={() => setProfileQrVisible(false)}
+        />
+      ) : null}
       <Modal
         visible={postVisible}
         animationType="slide"
@@ -2379,7 +2533,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     borderWidth: 1,
     borderColor: C.border,
-    backgroundColor: "#0D100C",
+    backgroundColor: C.bg,
   },
   desktopMediaHeading: {
     minHeight: 42,
@@ -2524,7 +2678,7 @@ const styles = StyleSheet.create({
     gap: 11,
     borderTopWidth: 1,
     borderTopColor: C.border,
-    backgroundColor: "#0D100C",
+    backgroundColor: C.bg,
   },
   desktopCommentEntryIcon: {
     width: 38,
@@ -2590,7 +2744,7 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(17,20,16,0.9)",
+    backgroundColor: colors.glass,
     borderWidth: 1,
     borderColor: C.border,
   },
@@ -2704,7 +2858,7 @@ const styles = StyleSheet.create({
   },
   avatarRing: {
     padding: 3,
-    borderRadius: 44,
+    borderRadius: 60,
     borderWidth: 2,
     borderColor: C.lime,
   },
@@ -2725,7 +2879,7 @@ const styles = StyleSheet.create({
     width: 15,
     height: 15,
     borderRadius: 8,
-    backgroundColor: "#3998FF",
+    backgroundColor: colors.verified,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -2789,7 +2943,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   profileBioText: {
-    color: "#D1D5CB",
+    color: C.muted,
     fontSize: 13,
     lineHeight: 19,
   },
@@ -2799,23 +2953,27 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    marginTop: 16,
+    gap: 6,
+    marginTop: 14,
   },
   editBtn: {
     flex: 1,
+    minWidth: 92,
     height: 38,
-    borderRadius: 12,
-    backgroundColor: C.panel2,
+    paddingHorizontal: 10,
+    borderRadius: 11,
+    backgroundColor: C.lime,
     borderWidth: 1,
-    borderColor: C.border,
+    borderColor: C.lime,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    gap: 6,
   },
   editBtnText: {
-    color: C.text,
-    fontSize: 13,
-    fontWeight: "700",
+    color: C.bg,
+    fontSize: 12,
+    fontWeight: "800",
   },
   switchProfileBtn: {
     flex: 1,
@@ -3050,7 +3208,7 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     backgroundColor: C.panel2,
     borderWidth: 1,
-    borderColor: "#424A35",
+    borderColor: C.border,
   },
 
   avatarStatus: {
@@ -3080,7 +3238,7 @@ const styles = StyleSheet.create({
 
   fullName: {
     marginTop: 5,
-    color: "#C1C7B9",
+    color: C.text,
     fontSize: 13,
   },
 
@@ -3106,7 +3264,7 @@ const styles = StyleSheet.create({
 
   bio: {
     flex: 1,
-    color: "#D1D5CB",
+    color: C.muted,
     fontSize: 13,
     lineHeight: 21,
   },
@@ -3188,7 +3346,7 @@ const styles = StyleSheet.create({
   followingButton: {
     backgroundColor: C.limeDark,
     borderWidth: 1,
-    borderColor: "#434D31",
+    borderColor: C.border,
   },
 
   followingButtonText: {
@@ -3362,7 +3520,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
     minHeight: 0,
     overflow: "hidden",
-    backgroundColor: "#080B11",
+    backgroundColor: C.bg,
   },
 
   modalHeader: {
@@ -3432,9 +3590,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 13,
-    backgroundColor: "#1B1418",
+    backgroundColor: colors.dangerSoft,
     borderWidth: 1,
-    borderColor: "rgba(255,100,120,0.32)",
+    borderColor: colors.danger,
   },
 
   postViewerHeader: {
@@ -3444,8 +3602,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     paddingTop: Platform.OS === "android" ? 24 : 0,
     paddingHorizontal: 22,
-    backgroundColor: "#0B1018",
-    borderBottomColor: "rgba(176,190,208,0.12)",
+    backgroundColor: colors.bg,
+    borderBottomColor: colors.glassBorder,
   },
   postViewerHeaderLeft: {
     flex: 1,
@@ -3458,8 +3616,8 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 14,
-    backgroundColor: "#151D28",
-    borderColor: "rgba(176,190,208,0.16)",
+    backgroundColor: colors.surfaceRaised,
+    borderColor: colors.glassBorder,
   },
   postViewerHeaderCopy: {
     flex: 1,
@@ -3467,13 +3625,13 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   postViewerOverline: {
-    color: "#8998AA",
+    color: colors.muted,
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 1.7,
   },
   postViewerTitle: {
-    color: "#F2F5F9",
+    color: colors.text,
     fontSize: 18,
     fontWeight: "800",
     letterSpacing: -0.35,
@@ -3489,9 +3647,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#151D28",
+    backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.14)",
+    borderColor: colors.glassBorder,
   },
   postViewerWideLayout: {
     flex: 1,
@@ -3513,8 +3671,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderRadius: 24,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.15)",
-    backgroundColor: "#0C121B",
+    borderColor: colors.glassBorder,
+    backgroundColor: colors.surface,
   },
   postViewerMediaHeading: {
     minHeight: 58,
@@ -3531,13 +3689,13 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   postViewerSectionLabel: {
-    color: "#8B9AAD",
+    color: colors.muted,
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 1.35,
   },
   postViewerMediaTitle: {
-    color: "#EFF3F8",
+    color: colors.text,
     fontSize: 14,
     fontWeight: "800",
     letterSpacing: -0.15,
@@ -3549,12 +3707,12 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingHorizontal: 11,
     borderRadius: 10,
-    backgroundColor: "#182230",
+    backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.14)",
+    borderColor: colors.glassBorder,
   },
   postViewerTypeText: {
-    color: "#C6D1DE",
+    color: colors.muted,
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 0.9,
@@ -3566,7 +3724,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     overflow: "hidden",
     paddingHorizontal: 12,
-    backgroundColor: "#05080D",
+    backgroundColor: colors.mediaBg,
   },
   postViewerMediaFooter: {
     height: 36,
@@ -3575,7 +3733,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 9,
     borderTopWidth: 1,
-    borderTopColor: "rgba(176,190,208,0.10)",
+    borderTopColor: colors.glassBorder,
   },
   postViewerMediaFooterDot: {
     width: 6,
@@ -3584,7 +3742,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.lime,
   },
   postViewerMediaFooterText: {
-    color: "#8392A4",
+    color: colors.dim,
     fontSize: 8,
     fontWeight: "800",
     letterSpacing: 1.05,
@@ -3599,8 +3757,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderRadius: 24,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.15)",
-    backgroundColor: "#111925",
+    borderColor: colors.glassBorder,
+    backgroundColor: colors.surface,
   },
   postViewerDetailsTop: {
     paddingHorizontal: 18,
@@ -3609,7 +3767,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   postViewerDetailsHeading: {
-    color: "#F0F4F8",
+    color: C.text,
     fontSize: 19,
     fontWeight: "800",
     letterSpacing: -0.4,
@@ -3627,9 +3785,9 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     paddingVertical: 3,
     borderRadius: 16,
-    backgroundColor: "#182230",
+    backgroundColor: colors.surfaceRaised,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.10)",
+    borderColor: colors.glassBorder,
     overflow: "hidden",
   },
   postViewerActionsGrid: {
@@ -3686,8 +3844,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderRadius: 21,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.14)",
-    backgroundColor: "#111925",
+    borderColor: colors.glassBorder,
+    backgroundColor: colors.surface,
   },
   postViewerCompactMediaCard: {
     width: "100%",
@@ -3696,8 +3854,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderRadius: 23,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.15)",
-    backgroundColor: "#0C121B",
+    borderColor: colors.glassBorder,
+    backgroundColor: colors.surface,
   },
   postViewerCompactMediaHeading: {
     width: "100%",
@@ -3713,8 +3871,8 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: "rgba(176,190,208,0.15)",
-    backgroundColor: "#111925",
+    borderColor: colors.glassBorder,
+    backgroundColor: colors.surface,
   },
 
   postScroll: {
@@ -3821,43 +3979,43 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingVertical: 10,
     borderRadius: 16,
-    backgroundColor: "#121611",
+    backgroundColor: C.panel,
     borderWidth: 1,
-    borderColor: "#2B3328",
+    borderColor: C.border,
   },
 
   postActionForward: {
-    backgroundColor: "#171E13",
-    borderColor: "#3B492F",
+    backgroundColor: C.limeDark,
+    borderColor: C.border,
   },
 
   postActionLikeActive: {
-    backgroundColor: "#1A222C",
-    borderColor: "#3A4A5D",
+    backgroundColor: colors.dangerSoft,
+    borderColor: C.border,
   },
 
   postActionSaveActive: {
-    backgroundColor: "#252013",
-    borderColor: "#5A4C2B",
+    backgroundColor: colors.accentSoft,
+    borderColor: C.border,
   },
 
   postActionLabel: {
-    color: "#AEB6A8",
+    color: C.muted,
     fontSize: 10,
     fontWeight: "800",
     letterSpacing: 0.45,
   },
 
   postActionLabelForward: {
-    color: "#CBDD9B",
+    color: C.lime,
   },
 
   postActionLabelLikeActive: {
-    color: "#FF8997",
+    color: colors.like,
   },
 
   postActionLabelSaveActive: {
-    color: "#E6C77D",
+    color: C.lime,
   },
 
   likeInfo: {
@@ -3904,8 +4062,8 @@ const styles = StyleSheet.create({
     marginHorizontal: 0,
     borderRadius: 21,
     borderWidth: 1,
-    borderColor: "#30372C",
-    backgroundColor: "#12161C",
+    borderColor: C.border,
+    backgroundColor: C.panel,
     alignItems: "center",
     justifyContent: "center",
     gap: 12,
@@ -3923,21 +4081,21 @@ const styles = StyleSheet.create({
     marginBottom: 17,
     padding: 16,
     borderRadius: 15,
-    backgroundColor: "#111510",
+    backgroundColor: C.panel,
     borderWidth: 1,
-    borderColor: "#283126",
+    borderColor: C.border,
     gap: 9,
   },
 
   postCaptionLabel: {
-    color: "#A9BC83",
+    color: C.lime,
     fontSize: 9,
     fontWeight: "900",
     letterSpacing: 1.5,
   },
 
   postCaptionText: {
-    color: "#E8ECE4",
+    color: C.text,
     fontSize: 14,
     fontWeight: "500",
     lineHeight: 22,
@@ -4039,13 +4197,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
-    backgroundColor: "rgba(255, 100, 120, 0.12)",
+    backgroundColor: colors.dangerSoft,
     borderWidth: 1,
-    borderColor: "rgba(255, 100, 120, 0.35)",
+    borderColor: colors.danger,
   },
 
   commentDeleteText: {
-    color: "#ff9ca9",
+    color: C.danger,
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 0.7,
@@ -4071,12 +4229,12 @@ const styles = StyleSheet.create({
   },
 
   commentTimestamp: {
-    color: "#697161",
+    color: C.muted,
     fontSize: 9,
   },
 
   commentContent: {
-    color: "#D0D5CA",
+    color: C.text,
     fontSize: 13,
     lineHeight: 20,
   },
@@ -4157,7 +4315,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: "#41483B",
+    backgroundColor: C.border,
     marginTop: 10,
     marginBottom: 7,
   },
@@ -4415,51 +4573,75 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  desktopIdentityHeroRow: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    marginBottom: 4,
+  },
   desktopAvatarFrame: {
-    width: 104,
-    height: 104,
-    borderRadius: 26,
+    width: 96,
+    height: 96,
+    flexShrink: 0,
+    borderRadius: 60,
     padding: 4,
     backgroundColor: C.panel2,
     borderWidth: 1,
     borderColor: C.border,
     alignItems: "center",
     justifyContent: "center",
-    alignSelf: "center",
-    marginBottom: 16,
+    alignSelf: "flex-start",
+    marginBottom: 0,
     position: "relative",
+  },
+  desktopIdentityCopy: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: "flex-start",
+    justifyContent: "center",
+    gap: 3,
   },
   desktopNameRow: {
     width: "100%",
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: "flex-start",
     gap: 7,
   },
   desktopFullName: {
-    maxWidth: "92%",
+    maxWidth: "100%",
     color: C.text,
-    fontSize: 27,
-    lineHeight: 32,
+    fontSize: 23,
+    lineHeight: 28,
     fontWeight: "800",
-    letterSpacing: -0.8,
-    textAlign: "center",
+    letterSpacing: -0.6,
+    textAlign: "left",
     flexShrink: 1,
   },
   desktopHandle: {
     color: C.muted,
     fontSize: 13,
     fontWeight: "600",
-    marginTop: 4,
-    textAlign: "center",
+    marginTop: 2,
+    textAlign: "left",
+  },
+  desktopIdentityTagWrap: {
+    alignSelf: "flex-start",
+    marginTop: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panel2,
   },
   desktopIdentityTag: {
     color: C.lime,
-    fontSize: 9,
-    fontWeight: "800",
-    letterSpacing: 1.2,
-    marginTop: 10,
-    textAlign: "center",
+    fontSize: 8,
+    fontWeight: "900",
+    letterSpacing: 1,
+    textAlign: "left",
   },
   desktopBioArea: {
     marginTop: 20,
@@ -4468,7 +4650,7 @@ const styles = StyleSheet.create({
     borderTopColor: C.border,
   },
   desktopBio: {
-    color: "#D1D5CB",
+    color: C.muted,
     fontSize: 14,
     lineHeight: 22,
   },
@@ -4479,14 +4661,12 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   desktopNetworkCard: {
-    marginTop: 22,
-    paddingVertical: 15,
-    paddingHorizontal: 0,
-    borderRadius: 0,
-    backgroundColor: "transparent",
-    borderWidth: 0,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
+    marginTop: 20,
+    paddingVertical: 16,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    backgroundColor: C.panel2,
+    borderWidth: 1,
     borderColor: C.border,
   },
   desktopNetworkTitle: {
@@ -4531,9 +4711,66 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
   desktopOwnActions: {
-    flexDirection: "column",
-    gap: 9,
-    marginTop: 20,
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 14,
+  },
+  desktopSectionLabel: {
+    color: C.muted,
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1.25,
+    marginBottom: 1,
+  },
+  desktopQuickAccess: {
+    width: "100%",
+    marginTop: 19,
+    paddingTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: C.border,
+    gap: 10,
+  },
+  desktopQuickLink: {
+    width: "100%",
+    minHeight: 60,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 11,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panel2,
+  },
+  desktopQuickIcon: {
+    width: 36,
+    height: 36,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 11,
+    backgroundColor: C.panel,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  desktopQuickCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  desktopQuickTitle: {
+    color: C.text,
+    fontSize: 10,
+    fontWeight: "900",
+    letterSpacing: 0.7,
+  },
+  desktopQuickDescription: {
+    color: C.muted,
+    fontSize: 10,
+    lineHeight: 14,
   },
   desktopActionSecondaryRow: {
     flexDirection: "row",
@@ -4542,9 +4779,11 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   desktopOwnPrimaryAction: {
-    flex: 0,
-    width: "100%",
-    height: 46,
+    flex: 1,
+    minWidth: 0,
+    height: 42,
+    borderRadius: 11,
+    paddingHorizontal: 7,
   },
   desktopPrimaryAction: {
     flex: 1,
@@ -4585,7 +4824,7 @@ const styles = StyleSheet.create({
   desktopFollowingAction: {
     backgroundColor: C.limeDark,
     borderWidth: 1,
-    borderColor: "#434D31",
+    borderColor: C.border,
   },
   desktopFollowingText: {
     color: C.lime,
@@ -4599,6 +4838,11 @@ const styles = StyleSheet.create({
     backgroundColor: C.panel2,
     borderWidth: 1,
     borderColor: C.border,
+  },
+  desktopOwnIconAction: {
+    width: 38,
+    height: 42,
+    borderRadius: 11,
   },
   desktopArchivePanel: {
     height: "100%",
@@ -4684,6 +4928,26 @@ const styles = StyleSheet.create({
   },
   desktopArchiveTabTextActive: {
     color: C.lime,
+  },
+  spaceShortcut: {
+    width: "100%",
+    maxWidth: 760,
+    minHeight: 42,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+    backgroundColor: C.panel,
+    marginTop: 10,
+  },
+  spaceShortcutText: {
+    color: C.text,
+    fontSize: 11,
+    fontWeight: "900",
+    letterSpacing: 1.1,
   },
   platformRolePanel: {
     marginTop: 15,

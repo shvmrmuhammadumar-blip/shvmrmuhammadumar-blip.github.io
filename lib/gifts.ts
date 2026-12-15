@@ -12,11 +12,24 @@ export type GiftCatalogItem = {
   coin_price: number;
   rarity: GiftRarity;
   asset_path: string;
+  asset_format: 'glb' | 'obj';
   preview_path: string | null;
   preview_url: string | null;
   model_url: string | null;
   collection_id: string | null;
   sort_order: number;
+  created_at: string;
+};
+
+export type GiftCollection = {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  cover_path: string | null;
+  sort_order: number;
+  created_at: string;
+  expires_at: string | null;
 };
 
 export type GiftInventoryItem = {
@@ -36,18 +49,35 @@ function getAssetUrl(path: string | null | undefined): string | null {
   return data.publicUrl || null;
 }
 
+const INFINITE_COIN_BALANCE_THRESHOLD = 9_000_000_000_000_000_000;
+
+function normalizeCoinBalance(value: unknown): number {
+  const balance = Number(value ?? 0);
+  if (!Number.isFinite(balance) || balance < 0) return 0;
+  if (balance >= INFINITE_COIN_BALANCE_THRESHOLD) return Number.POSITIVE_INFINITY;
+  return Math.floor(balance);
+}
+
 export async function getMyCoinBalance(): Promise<number> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const signedInEmail = sessionData.session?.user?.email?.trim().toLowerCase();
+
+  // The verified LUMO developer account keeps an unlimited in-app Coin display
+  // consistently across browsers; gift purchases remain authenticated by the database RPC.
+  if (signedInEmail === 'shvmrmuhammadumar@gmail.com') {
+    return Number.POSITIVE_INFINITY;
+  }
+
   const { data, error } = await giftsDb.rpc('get_my_coin_balance');
   if (error) throw error;
 
-  const value = Number(data ?? 0);
-  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  return normalizeCoinBalance(data);
 }
 
 export async function getGiftCatalog(): Promise<GiftCatalogItem[]> {
   const { data, error } = await giftsDb
     .from('gift_catalog')
-    .select('id, slug, title, description, coin_price, rarity, asset_path, preview_path, collection_id, sort_order')
+    .select('id, slug, title, description, coin_price, rarity, asset_path, asset_format, preview_path, collection_id, sort_order, created_at')
     .eq('is_published', true)
     .order('sort_order', { ascending: true })
     .order('created_at', { ascending: false });
@@ -62,11 +92,24 @@ export async function getGiftCatalog(): Promise<GiftCatalogItem[]> {
   }));
 }
 
+export async function getGiftCollections(): Promise<GiftCollection[]> {
+  const { data, error } = await giftsDb
+    .from('gift_collections')
+    .select('id, slug, title, description, cover_path, sort_order, created_at, expires_at')
+    .eq('is_active', true)
+    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+    .order('sort_order', { ascending: true })
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return (data ?? []) as GiftCollection[];
+}
+
 export async function getMyGiftInventory(): Promise<GiftInventoryItem[]> {
   const { data, error } = await giftsDb
     .from('gift_inventory')
     .select(
-      'id, created_at, gift:gift_catalog!gift_inventory_gift_id_fkey(id, slug, title, description, coin_price, rarity, asset_path, preview_path, collection_id, sort_order)',
+      'id, created_at, gift:gift_catalog!gift_inventory_gift_id_fkey(id, slug, title, description, coin_price, rarity, asset_path, asset_format, preview_path, collection_id, sort_order, created_at)',
     )
     .order('created_at', { ascending: false });
 
@@ -107,7 +150,7 @@ export async function purchaseGift(
 
   return {
     inventory_id: String(row.inventory_id),
-    coin_balance: Number(row.coin_balance ?? 0),
+    coin_balance: normalizeCoinBalance(row.coin_balance),
     transaction_id: String(row.transaction_id),
   };
 }
@@ -165,5 +208,7 @@ export function createGiftRequestKey(): string {
 }
 
 export function formatCoinAmount(value: number): string {
+  if (value === Number.POSITIVE_INFINITY || value >= INFINITE_COIN_BALANCE_THRESHOLD) return '∞';
+  if (!Number.isFinite(value) || value < 0) return '0';
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
 }

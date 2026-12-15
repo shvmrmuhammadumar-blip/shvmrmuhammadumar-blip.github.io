@@ -1,18 +1,20 @@
 import '../global.css';
-import '../lib/location-sharing';
+import '../lib/location-sharing-task';
 import '../lib/livekit-register';
-import React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { ActivityIndicator, AppState, View } from 'react-native';
 import { useFonts } from 'expo-font';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { PreferencesProvider, usePreferences } from '../lib/preferences';
 import LumoAlertHost from '../components/LumoAlertHost';
 import UserActivityTracker from '../components/UserActivityTracker';
 import { resolveThemeColor } from "../lib/theme-styles";
+import { enforceLumoMediaCacheExpiry } from '../lib/media-cache';
 import { DirectCallsProvider } from '../lib/direct-calls';
+import { registerPushForUser, subscribeToPushResponses, unregisterPushForUser } from '../lib/push-notifications';
 
 function Gate() {
   const { session, loading } = useAuth();
@@ -47,6 +49,11 @@ function Gate() {
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="live" options={{ headerShown: false }} />
+        <Stack.Screen name="lumo/recap" options={{ headerShown: false }} />
+        <Stack.Screen name="lumo/id" options={{ headerShown: false }} />
+        <Stack.Screen name="scan-qr" options={{ headerShown: false }} />
+        <Stack.Screen name="lumo/series" options={{ headerShown: false }} />
+        <Stack.Screen name="series/[id]" options={{ headerShown: false }} />
         <Stack.Screen name="settings/activity" options={{ title: 'Your activity' }} />
         <Stack.Screen name="creator-studio" options={{ headerShown: false, animation: 'fade', presentation: 'fullScreenModal' }} />
         <Stack.Screen name="post/[id]" options={{ headerShown: false }} />
@@ -54,6 +61,7 @@ function Gate() {
         <Stack.Screen name="user/[id]" options={{ title: 'Profile' }} />
         <Stack.Screen name="chat/[id]" options={{ title: 'Chat' }} />
         <Stack.Screen name="edit-profile" options={{ title: 'Change Profile' }} />
+        <Stack.Screen name="profile-studio" options={{ headerShown: false }} />
         <Stack.Screen name="switch-profile" options={{ title: 'Switch Profile' }} />
         <Stack.Screen name="market/create" options={{ headerShown: false }} />
         <Stack.Screen name="market/originals/manage" options={{ headerShown: false }} />
@@ -93,7 +101,91 @@ function Gate() {
 }
 
 function AppRoot() {
-  const { theme } = usePreferences();
+  const { theme, locale } = usePreferences();
+
+  useEffect(() => {
+    const checkMediaCache = () => {
+      void enforceLumoMediaCacheExpiry().catch((error) => {
+        console.warn('[LUMO cache] Automatic cache cleanup failed.', error);
+      });
+    };
+
+    checkMediaCache();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') checkMediaCache();
+    });
+
+    return () => subscription.remove();
+  }, []);
+  const { session } = useAuth();
+  const router = useRouter();
+  const pushUserId = session?.user.id ?? null;
+  const previousPushUserId = useRef<string | null>(null);
+  const handledPushIds = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    let active = true;
+    const previousUserId = previousPushUserId.current;
+    previousPushUserId.current = pushUserId;
+
+    const syncPushRegistration = async () => {
+      if (previousUserId && previousUserId !== pushUserId) {
+        await unregisterPushForUser(previousUserId);
+      }
+      if (pushUserId && active) {
+        await registerPushForUser(pushUserId, locale, () => active);
+      }
+    };
+
+    void syncPushRegistration().catch((error) => {
+      console.warn('[LUMO push] Could not sync device registration.', error);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [pushUserId, locale]);
+
+  useEffect(() => {
+    return subscribeToPushResponses((data) => {
+      const notificationId =
+        typeof data.notificationId === 'string' ? data.notificationId : null;
+
+      if (notificationId) {
+        if (handledPushIds.current.has(notificationId)) return;
+        handledPushIds.current.add(notificationId);
+      }
+
+      const target =
+        typeof data.route === 'string'
+          ? data.route
+          : typeof data.url === 'string'
+            ? data.url
+            : null;
+      if (target && target.startsWith('/') && !target.startsWith('//')) {
+        router.push(target as never);
+        return;
+      }
+
+      if (typeof data.postId === 'string') {
+        router.push(`/post/${data.postId}` as never);
+        return;
+      }
+
+      if (typeof data.actorId === 'string') {
+        router.push(
+          data.actorId === pushUserId ? '/profile' : `/user/${data.actorId}`,
+        );
+        return;
+      }
+
+      if (data.type === 'message') {
+        router.push('/(tabs)/messages');
+      } else {
+        router.push('/(tabs)');
+      }
+    });
+  }, [router, pushUserId]);
 
   return (
     <>

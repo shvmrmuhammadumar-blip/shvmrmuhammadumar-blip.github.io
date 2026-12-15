@@ -12,7 +12,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { Image } from "expo-image";
 import LumoVideoPlayer from "../components/LumoVideoPlayer";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { colors } from "../lib/theme";
 import { useThemedStyles, resolveThemeColor } from "../lib/theme-styles";
 

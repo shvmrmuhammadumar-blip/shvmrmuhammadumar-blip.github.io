@@ -26,7 +26,8 @@ import {
 } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { Image } from "expo-image";
-import { Ionicons } from "@expo/vector-icons";
+import * as Network from 'expo-network';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from "react-native-safe-area-context";
 import ChatMediaViewer, {
   type ChatMediaViewerItem,
@@ -52,7 +53,9 @@ import { supabase } from "../../lib/supabase";
 import type { Message, MessageReaction, MessageType } from "../../lib/types";
 import { useThemedStyles, resolveThemeColor } from "../../lib/theme-styles";
 import { colors } from '../../lib/theme';
+import { usePreferences } from '../../lib/preferences';
 import { useDirectCalls } from '../../lib/direct-calls';
+import { getUserFacingError } from '../../lib/user-facing-error';
 
 
 const MESSAGE_SELECT =
@@ -62,6 +65,121 @@ const MESSAGE_SELECT_WITH_FILE_NAME =
 const BASIC_MESSAGE_SELECT = "id, sender_id, receiver_id, body, created_at";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// React Native Web cannot render raw whitespace as a View child.
+// Keep the chat bubble's intended components and discard stray JSX spaces.
+function WhitespaceSafeChildren({ children }: { children: React.ReactNode }) {
+  const safeChildren = React.Children.toArray(children).filter(
+    (child) => typeof child !== "string" || child.trim().length > 0,
+  );
+
+  return <>{safeChildren}</>;
+}
+
+type MessagingPreferences = {
+  who_can_message_me: 'everyone' | 'followers' | 'following' | 'mutuals' | 'nobody';
+  typing_indicators_enabled: boolean;
+  read_receipts_enabled: boolean;
+  media_download_policy: 'always' | 'wifi_only' | 'manual';
+  link_previews_enabled: boolean;
+};
+
+type ConversationThemeKey = "classic" | "ocean" | "rose" | "sand" | "forest";
+
+type ConversationPreferences = {
+  is_muted: boolean;
+  muted_until: string | null;
+  archived_at: string | null;
+  theme_key: ConversationThemeKey;
+};
+
+const CHAT_THEME_PRESETS: Record<Exclude<ConversationThemeKey, "classic">, {
+  outgoing: string;
+  outgoingText: string;
+  incoming: string;
+  incomingText: string;
+}> = {
+  ocean: {
+    outgoing: "#8FCBD6",
+    outgoingText: "#102126",
+    incoming: "#1D3036",
+    incomingText: "#E4F3F5",
+  },
+  rose: {
+    outgoing: "#E8A6B5",
+    outgoingText: "#2A171D",
+    incoming: "#35242B",
+    incomingText: "#F6E9ED",
+  },
+  sand: {
+    outgoing: "#E6C79A",
+    outgoingText: "#2A2116",
+    incoming: "#332B20",
+    incomingText: "#F3EBDD",
+  },
+  forest: {
+    outgoing: "#B7D7A2",
+    outgoingText: "#172515",
+    incoming: "#203125",
+    incomingText: "#E7F1E4",
+  },
+};
+
+const CHAT_THEME_CHOICES: {
+  key: ConversationThemeKey;
+  title: string;
+  description: string;
+}[] = [
+  { key: "classic", title: "Classic", description: "Use the current LUMO theme" },
+  { key: "ocean", title: "Ocean", description: "Cool teal with deep slate" },
+  { key: "rose", title: "Rose", description: "Soft rose with charcoal" },
+  { key: "sand", title: "Sand", description: "Warm neutral tones" },
+  { key: "forest", title: "Forest", description: "Muted sage with deep green" },
+];
+
+const DEFAULT_MESSAGING_PREFERENCES: MessagingPreferences = {
+  who_can_message_me: 'everyone',
+  typing_indicators_enabled: true,
+  read_receipts_enabled: true,
+  media_download_policy: 'always',
+  link_previews_enabled: true,
+};
+
+const DEFAULT_CONVERSATION_PREFERENCES: ConversationPreferences = {
+  is_muted: false,
+  muted_until: null,
+  archived_at: null,
+  theme_key: "classic",
+};
+
+function getLinkPreview(body: string | null | undefined) {
+  const value = body ?? '';
+  const httpsIndex = value.indexOf('https://');
+  const httpIndex = value.indexOf('http://');
+  const start = httpsIndex < 0
+    ? httpIndex
+    : httpIndex < 0
+      ? httpsIndex
+      : Math.min(httpsIndex, httpIndex);
+  if (start < 0) return null;
+
+  const candidate = value
+    .slice(start)
+    .split(/\s/)[0]
+    .replace(/[),.!?]+$/, '');
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return {
+      url: parsed.toString(),
+      host: parsed.hostname,
+      path: parsed.pathname === '/' ? '' : parsed.pathname,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function isMissingMessagingUpgrade(error: { code?: string } | null): boolean {
   return (
@@ -84,8 +202,10 @@ const palette = {
   get accentStrong() { return colors.accentStrong; },
   get accentTint() { return colors.accentDark; },
   get lime() { return colors.accent; },
+  get neutralGlow() { return colors.glassBorder; },
   get incoming() { return colors.chatIncoming; },
   get danger() { return colors.danger; },
+  get dangerSoft() { return colors.dangerSoft; },
 };
 
 const STICKER_CATEGORIES = [
@@ -144,13 +264,16 @@ function getMessageType(message: Message): MessageType {
   return message.message_type ?? "text";
 }
 
-async function attachSignedUrl(message: Message): Promise<Message> {
+async function attachSignedUrl(
+  message: Message,
+  allowMediaLoad = true,
+): Promise<Message> {
   const normalizedMessage = {
     ...message,
     reactions: message.reactions ?? message.message_reactions ?? [],
   };
 
-  if (!message.media_path) {
+  if (!message.media_path || !allowMediaLoad) {
     return { ...normalizedMessage, media_url: null };
   }
 
@@ -211,6 +334,7 @@ function DecorativeOrb({
 
 export default function Chat() {
   const lumoStyles = useThemedStyles(styles);
+  const { theme } = usePreferences();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const otherId = Array.isArray(params.id) ? params.id[0] : params.id;
 
@@ -252,6 +376,95 @@ export default function Chat() {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [isSpeaker, setIsSpeaker] = useState(false);
+  const [messagingPreferences, setMessagingPreferences] =
+    useState<MessagingPreferences>(DEFAULT_MESSAGING_PREFERENCES);
+  const [otherReadReceiptsEnabled, setOtherReadReceiptsEnabled] =
+    useState(true);
+  const [otherTyping, setOtherTyping] = useState(false);
+  const [conversationPreferences, setConversationPreferences] =
+    useState<ConversationPreferences>(DEFAULT_CONVERSATION_PREFERENCES);
+  const [showChatThemePicker, setShowChatThemePicker] = useState(false);
+  const activeChatTheme =
+    conversationPreferences.theme_key === "classic"
+      ? null
+      : CHAT_THEME_PRESETS[conversationPreferences.theme_key];
+  const [isWifiConnected, setIsWifiConnected] = useState(false);
+  const typingChannelRef = useRef<any>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const shouldAutoLoadMedia =
+    messagingPreferences.media_download_policy === 'always' ||
+    (messagingPreferences.media_download_policy === 'wifi_only' && isWifiConnected);
+
+  useEffect(() => {
+    let active = true;
+    const syncNetworkState = (
+      state: Awaited<ReturnType<typeof Network.getNetworkStateAsync>>,
+    ) => {
+      if (active) {
+        setIsWifiConnected(
+          state.type === Network.NetworkStateType.WIFI && state.isConnected === true,
+        );
+      }
+    };
+
+    void Network.getNetworkStateAsync()
+      .then(syncNetworkState)
+      .catch(() => setIsWifiConnected(false));
+    const subscription = Network.addNetworkStateListener(syncNetworkState);
+
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!me || !otherId || !UUID_PATTERN.test(otherId) || me === otherId) return;
+
+    let active = true;
+    void (async () => {
+      const [mine, other, conversation] = await Promise.all([
+        (supabase as any)
+          .from('messaging_preferences')
+          .select('who_can_message_me, typing_indicators_enabled, read_receipts_enabled, media_download_policy, link_previews_enabled')
+          .eq('user_id', me)
+          .maybeSingle(),
+        (supabase as any)
+          .from('messaging_preferences')
+          .select('read_receipts_enabled')
+          .eq('user_id', otherId)
+          .maybeSingle(),
+        (supabase as any)
+          .from('conversation_preferences')
+          .select('is_muted, muted_until, archived_at, theme_key')
+          .eq('user_id', me)
+          .eq('other_user_id', otherId)
+          .maybeSingle(),
+      ]);
+
+      if (mine.error) throw mine.error;
+      if (other.error) throw other.error;
+      if (conversation.error) throw conversation.error;
+      if (!active) return;
+
+      setMessagingPreferences({
+        ...DEFAULT_MESSAGING_PREFERENCES,
+        ...(mine.data ?? {}),
+      });
+      setOtherReadReceiptsEnabled(other.data?.read_receipts_enabled ?? true);
+      setConversationPreferences({
+        ...DEFAULT_CONVERSATION_PREFERENCES,
+        ...(conversation.data ?? {}),
+      });
+    })().catch((error) => {
+      console.warn('LUMO MESSAGING PREFERENCES LOAD:', error);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [me, otherId]);
 
   useEffect(() => {
     if (!callType) {
@@ -314,7 +527,7 @@ export default function Chat() {
 
   const markConversationRead = useCallback(
     async (otherUserId: string) => {
-      if (!chatFeaturesAvailable) return;
+      if (!chatFeaturesAvailable || !messagingPreferences.read_receipts_enabled) return;
       const { error } = await supabase.rpc("mark_messages_read", {
         p_other_user_id: otherUserId,
       });
@@ -331,8 +544,36 @@ export default function Chat() {
         ),
       );
     },
-    [chatFeaturesAvailable, me],
+    [chatFeaturesAvailable, me, messagingPreferences.read_receipts_enabled],
   );
+
+  const sendTypingStatus = useCallback((typing: boolean) => {
+    if (
+      !me ||
+      !messagingPreferences.typing_indicators_enabled ||
+      !typingChannelRef.current
+    ) return;
+
+    void typingChannelRef.current.send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { userId: me, typing },
+    });
+  }, [me, messagingPreferences.typing_indicators_enabled]);
+
+  const handleComposerTextChange = useCallback((value: string) => {
+    setText(value);
+    if (!messagingPreferences.typing_indicators_enabled) return;
+
+    sendTypingStatus(value.trim().length > 0);
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    if (value.trim().length > 0) {
+      typingTimeoutRef.current = setTimeout(() => {
+        sendTypingStatus(false);
+        typingTimeoutRef.current = null;
+      }, 1400);
+    }
+  }, [messagingPreferences.typing_indicators_enabled, sendTypingStatus]);
 
   const loadOlderMessages = useCallback(async () => {
     if (
@@ -398,7 +639,9 @@ export default function Chat() {
             right.id.localeCompare(left.id),
         )
         .slice(0, 200);
-      const enriched = await Promise.all(page.map(attachSignedUrl));
+      const enriched = await Promise.all(
+        page.map((message) => attachSignedUrl(message, shouldAutoLoadMedia)),
+      );
 
       setMessages((current) => {
         const existingIds = new Set(current.map((message) => message.id));
@@ -410,11 +653,7 @@ export default function Chat() {
       setHasMoreMessages(page.length === 200);
       setErrorText(null);
     } catch (error) {
-      setErrorText(
-        error instanceof Error
-          ? `Older messages could not be loaded: ${error.message}`
-          : "Older messages could not be loaded.",
-      );
+      setErrorText(getUserFacingError(error, { context: 'load', operation: 'load older messages' }));
     } finally {
       setLoadingOlderMessages(false);
     }
@@ -427,6 +666,7 @@ export default function Chat() {
     messages,
     otherId,
     searchText,
+    shouldAutoLoadMedia,
   ]);
 
   const loadChat = useCallback(
@@ -499,7 +739,9 @@ export default function Chat() {
         if (messagesResult.error) throw messagesResult.error;
         rows = (messagesResult.data ?? []) as Message[];
 
-        const enriched = await Promise.all(rows.map(attachSignedUrl));
+        const enriched = await Promise.all(
+          rows.map((message) => attachSignedUrl(message, shouldAutoLoadMedia)),
+        );
 
         if (!stillActive()) return;
         setChatFeaturesAvailable(hasExtendedSchema);
@@ -517,11 +759,11 @@ export default function Chat() {
             await markConversationRead(otherId);
           } catch (error) {
             if (stillActive()) {
-              setErrorText(
-                error instanceof Error
-                  ? `Messages loaded, but read receipts could not be updated: ${error.message}`
-                  : "Messages loaded, but read receipts could not be updated.",
-              );
+              setErrorText(getUserFacingError(error, {
+                context: 'save',
+                fallback: 'Messages loaded, but read receipts could not be updated.',
+                operation: 'update read receipts',
+              }));
             }
           }
         }
@@ -529,17 +771,13 @@ export default function Chat() {
         console.error("LUMO CHAT LOAD ERROR:", error);
 
         if (stillActive()) {
-          setErrorText(
-            error instanceof Error
-              ? error.message
-              : JSON.stringify(error) || "Unknown Supabase error",
-          );
+          setErrorText(getUserFacingError(error, { context: 'load', operation: 'load chat' }));
         }
       } finally {
         if (stillActive()) setLoading(false);
       }
     },
-    [markConversationRead, me, otherId],
+    [markConversationRead, me, otherId, shouldAutoLoadMedia],
   );
 
   useEffect(() => {
@@ -552,7 +790,18 @@ export default function Chat() {
       };
     }
 
-    const channel = supabase.channel(`chat-${me}-${otherId}`).on(
+    const channel = supabase
+      .channel(`dm:${[me, otherId].sort().join(':')}`, {
+        config: { private: true },
+      })
+      .on('broadcast', { event: 'typing' }, (payload) => {
+        const event = payload.payload as { userId?: string; typing?: boolean };
+        if (event.userId !== otherId) return;
+        setOtherTyping(
+          messagingPreferences.typing_indicators_enabled && Boolean(event.typing),
+        );
+      })
+      .on(
       "postgres_changes",
       {
         event: "INSERT",
@@ -564,7 +813,7 @@ export default function Chat() {
         const incoming = payload.new as Message;
         if (incoming.sender_id !== otherId) return;
 
-        void attachSignedUrl(incoming).then((message) => {
+        void attachSignedUrl(incoming, shouldAutoLoadMedia).then((message) => {
           if (!active) return;
           setMessages((current) =>
             current.some((item) => item.id === message.id)
@@ -573,11 +822,11 @@ export default function Chat() {
           );
           void markConversationRead(otherId).catch((error: unknown) => {
             if (!active) return;
-            setErrorText(
-              error instanceof Error
-                ? `Read receipts could not be updated: ${error.message}`
-                : "Read receipts could not be updated.",
-            );
+            setErrorText(getUserFacingError(error, {
+              context: 'save',
+              fallback: 'Read receipts could not be updated.',
+              operation: 'update read receipts',
+            }));
           });
         });
       },
@@ -663,13 +912,30 @@ export default function Chat() {
         );
     }
 
+    typingChannelRef.current = messagingPreferences.typing_indicators_enabled
+      ? channel
+      : null;
     channel.subscribe();
 
     return () => {
       active = false;
+      typingChannelRef.current = null;
+      setOtherTyping(false);
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
       void supabase.removeChannel(channel);
     };
-  }, [chatFeaturesAvailable, loadChat, markConversationRead, me, otherId]);
+  }, [
+    chatFeaturesAvailable,
+    loadChat,
+    markConversationRead,
+    me,
+    messagingPreferences.typing_indicators_enabled,
+    otherId,
+    shouldAutoLoadMedia,
+  ]);
 
   useEffect(() => {
     const query = searchText.trim();
@@ -723,7 +989,9 @@ export default function Chat() {
 
           if (error) throw error;
           const enriched = await Promise.all(
-            ((data ?? []) as Message[]).map(attachSignedUrl),
+            ((data ?? []) as Message[]).map((message) =>
+              attachSignedUrl(message, shouldAutoLoadMedia),
+            ),
           );
           if (active) {
             setSearchResults(enriched);
@@ -731,11 +999,7 @@ export default function Chat() {
           }
         } catch (error) {
           if (active) {
-            setSearchError(
-              error instanceof Error
-                ? error.message
-                : "Could not search this conversation.",
-            );
+            setSearchError(getUserFacingError(error, { context: 'load', operation: 'search conversation' }));
             setSearchResults([]);
           }
         } finally {
@@ -756,6 +1020,7 @@ export default function Chat() {
     otherId,
     searchText,
     showSearch,
+    shouldAutoLoadMedia,
   ]);
 
   const toggleMessageReaction = useCallback(
@@ -849,11 +1114,7 @@ export default function Chat() {
       }
       setShowForwardPicker(true);
     } catch (error) {
-      setMessageActionError(
-        error instanceof Error
-          ? error.message
-          : "Could not load your conversations.",
-      );
+      setMessageActionError(getUserFacingError(error, { context: 'load', operation: 'load forwarding targets' }));
     } finally {
       setLoadingForwardTargets(false);
     }
@@ -915,11 +1176,7 @@ export default function Chat() {
           );
         }
       } catch (error) {
-        setMessageActionError(
-          error instanceof Error
-            ? error.message
-            : "Could not forward this message.",
-        );
+        setMessageActionError(getUserFacingError(error, { context: 'send', operation: 'forward message' }));
       } finally {
         setMessageActionLoading(false);
       }
@@ -987,11 +1244,7 @@ export default function Chat() {
         }
       }
     } catch (error) {
-      setMessageActionError(
-        error instanceof Error
-          ? error.message
-          : "Could not delete this message.",
-      );
+      setMessageActionError(getUserFacingError(error, { context: 'delete', operation: 'delete message' }));
     } finally {
       setMessageActionLoading(false);
     }
@@ -1305,16 +1558,29 @@ export default function Chat() {
     [chatFeaturesAvailable, chatFileNamesAvailable, me, otherId, replyTo],
   );
 
-  const openMedia = useCallback((message: Message) => {
-    if (!message.media_url) {
-      Alert.alert(
-        "Media unavailable",
-        "This attachment is currently unavailable.",
+  const openMedia = useCallback(async (message: Message) => {
+    let readyMessage = message;
+
+    if (!readyMessage.media_url && readyMessage.media_path) {
+      readyMessage = await attachSignedUrl(readyMessage, true);
+      if (!readyMessage.media_url) {
+        Alert.alert(
+          "Media unavailable",
+          "This attachment could not be loaded. Check your connection and try again.",
+        );
+        return;
+      }
+
+      setMessages((current) =>
+        current.map((entry) => entry.id === readyMessage.id ? readyMessage : entry),
       );
-      return;
+      setSearchResults((current) =>
+        current?.map((entry) => entry.id === readyMessage.id ? readyMessage : entry) ?? null,
+      );
     }
 
-    setSelectedMediaId(message.id);
+    if (!readyMessage.media_url) return;
+    setSelectedMediaId(readyMessage.id);
   }, []);
   const downloadViewerMedia = useCallback(
     async (item: ChatMediaViewerItem) => {
@@ -1371,6 +1637,122 @@ export default function Chat() {
     void loadChat(() => true);
   }, [loadChat]);
 
+  const saveConversationPreferences = useCallback(
+    async (updates: Partial<ConversationPreferences>) => {
+      if (!me || !otherId) return false;
+
+      const previous = conversationPreferences;
+      const next = { ...previous, ...updates };
+      setConversationPreferences(next);
+
+      try {
+        const { error } = await (supabase as any)
+          .from('conversation_preferences')
+          .upsert(
+            {
+              user_id: me,
+              other_user_id: otherId,
+              ...next,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id,other_user_id' },
+          );
+        if (error) throw error;
+        return true;
+      } catch (error) {
+        setConversationPreferences(previous);
+        Alert.alert(
+          'Could not update conversation',
+          error instanceof Error ? error.message : 'Please try again.',
+        );
+        return false;
+      }
+    },
+    [conversationPreferences, me, otherId],
+  );
+
+  const showConversationOptions = useCallback(() => {
+    if (!me || !otherId) return;
+
+    const mutedNow =
+      conversationPreferences.is_muted &&
+      (!conversationPreferences.muted_until ||
+        new Date(conversationPreferences.muted_until).getTime() > Date.now());
+
+    Alert.alert(
+      profile?.username ?? 'Conversation',
+      'Manage notifications and conversation visibility.',
+      [
+        ...(mutedNow
+          ? [{
+              text: 'Unmute conversation',
+              onPress: () => {
+                void saveConversationPreferences({
+                  is_muted: false,
+                  muted_until: null,
+                });
+              },
+            }]
+          : [
+              {
+                text: 'Mute for 8 hours',
+                onPress: () => {
+                  void saveConversationPreferences({
+                    is_muted: true,
+                    muted_until: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString(),
+                  });
+                },
+              },
+              {
+                text: 'Mute for 1 week',
+                onPress: () => {
+                  void saveConversationPreferences({
+                    is_muted: true,
+                    muted_until: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+                  });
+                },
+              },
+              {
+                text: 'Mute indefinitely',
+                onPress: () => {
+                  void saveConversationPreferences({
+                    is_muted: true,
+                    muted_until: null,
+                  });
+                },
+              },
+            ]),
+        {
+          text: conversationPreferences.archived_at
+            ? 'Unarchive conversation'
+            : 'Archive conversation',
+          onPress: () => {
+            void (async () => {
+              const saved = await saveConversationPreferences({
+                archived_at: conversationPreferences.archived_at
+                  ? null
+                  : new Date().toISOString(),
+              });
+              if (saved) router.back();
+            })();
+          },
+        },
+        {
+          text: "Change chat theme",
+          onPress: () => setShowChatThemePicker(true),
+        },
+        { text: 'Cancel', style: 'cancel' },
+      ],
+    );
+  }, [
+    conversationPreferences,
+    me,
+    otherId,
+    profile?.username,
+    router,
+    saveConversationPreferences,
+  ]);
+
   const visibleMessages = searchText.trim() ? (searchResults ?? []) : messages;
 
   const jumpToMessage = useCallback((messageId: string) => {
@@ -1415,7 +1797,7 @@ export default function Chat() {
           title: profile?.username ?? "Chat",
         }}
       />
-      <StatusBar barStyle="light-content" />
+      <StatusBar barStyle={theme === "light" ? "dark-content" : "light-content"} />
 
       <KeyboardAvoidingView
         style={lumoStyles.screen}
@@ -1425,12 +1807,12 @@ export default function Chat() {
         <View style={lumoStyles.header}>
           <DecorativeOrb
             size={120}
-            color={resolveThemeColor("rgba(216,255,114,0.10)", "color")}
+            color={palette.neutralGlow}
             style={lumoStyles.headerOrbOne}
           />
           <DecorativeOrb
             size={74}
-            color={resolveThemeColor("rgba(216,255,114,0.06)", "color")}
+            color={palette.neutralGlow}
             style={lumoStyles.headerOrbTwo}
           />
 
@@ -1472,11 +1854,16 @@ export default function Chat() {
                 <View
                   style={[
                     lumoStyles.headerMiniDot,
-                    { backgroundColor: palette.lime },
+                    { backgroundColor: otherTyping ? palette.lime : palette.muted },
                   ]}
                 />
-                <Text style={[lumoStyles.headerSubtitle, { color: palette.lime }]}>
-                  Online
+                <Text
+                  style={[
+                    lumoStyles.headerSubtitle,
+                    { color: otherTyping ? palette.lime : palette.muted },
+                  ]}
+                >
+                  {otherTyping ? 'Typing…' : 'LUMO chat'}
                 </Text>
               </View>
             </View>
@@ -1533,6 +1920,22 @@ export default function Chat() {
                 color={palette.ink}
               />
             </Pressable>
+            <Pressable
+              onPress={showConversationOptions}
+              accessibilityRole="button"
+              accessibilityLabel="Conversation options"
+              hitSlop={8}
+              style={({ pressed }) => [
+                lumoStyles.headerAction,
+                pressed && lumoStyles.pressed,
+              ]}
+            >
+              <Ionicons
+                name="ellipsis-horizontal"
+                size={21}
+                color={palette.ink}
+              />
+            </Pressable>
           </View>
         </View>
 
@@ -1564,12 +1967,12 @@ export default function Chat() {
         <View style={lumoStyles.conversationCanvas}>
           <DecorativeOrb
             size={230}
-            color={resolveThemeColor("rgba(216,255,114,0.035)", "color")}
+            color={palette.neutralGlow}
             style={lumoStyles.chatOrbOne}
           />
           <DecorativeOrb
             size={170}
-            color={resolveThemeColor("rgba(216,255,114,0.025)", "color")}
+            color={palette.neutralGlow}
             style={lumoStyles.chatOrbTwo}
           />
 
@@ -1658,6 +2061,9 @@ export default function Chat() {
                     item.forwarded_from_type === "post" &&
                     typeof item.forwarded_from_id === "string";
                   const hasMedia = type !== "text" && Boolean(item.media_path);
+                  const linkPreview = messagingPreferences.link_previews_enabled
+                    ? getLinkPreview(item.body)
+                    : null;
                   const replyMessage = messages.find(
                     (message) => message.id === item.reply_to,
                   );
@@ -1715,6 +2121,12 @@ export default function Chat() {
                           style={[
                             lumoStyles.bubble,
                             mine ? lumoStyles.bubbleMine : lumoStyles.bubbleTheirs,
+                            mine && activeChatTheme
+                              ? { backgroundColor: activeChatTheme.outgoing, borderColor: activeChatTheme.outgoing }
+                              : null,
+                            !mine && activeChatTheme
+                              ? { backgroundColor: activeChatTheme.incoming, borderColor: activeChatTheme.incoming }
+                              : null,
                             hasMedia && lumoStyles.bubbleWithMedia,
                             highlightedMessageId === item.id && lumoStyles.bubbleHighlighted,
                           ]}
@@ -1735,6 +2147,7 @@ export default function Chat() {
                               : undefined
                           }
                         >
+                          <WhitespaceSafeChildren>
                           {!isSharedPost &&
                             !!(item.forwarded_from || item.forwarded_from_type) && (
                               <Text style={lumoStyles.forwardedLabel}>FORWARDED</Text>
@@ -1782,6 +2195,22 @@ export default function Chat() {
                               uri={item.media_url}
                               mine={mine}
                               onDownload={() => void openAttachment(item)}
+                              onLoad={async () => {
+                                const loaded = await attachSignedUrl(item, true);
+                                if (!loaded.media_url) return null;
+
+                                setMessages((current) =>
+                                  current.map((entry) =>
+                                    entry.id === loaded.id ? loaded : entry,
+                                  ),
+                                );
+                                setSearchResults((current) =>
+                                  current?.map((entry) =>
+                                    entry.id === loaded.id ? loaded : entry,
+                                  ) ?? null,
+                                );
+                                return loaded.media_url;
+                              }}
                             />
                           ) : hasMedia ? (
                             <ChatMediaAttachment
@@ -1815,11 +2244,45 @@ export default function Chat() {
                               style={[
                                 lumoStyles.messageText,
                                 mine ? lumoStyles.mineText : lumoStyles.theirText,
+                                mine && activeChatTheme
+                                  ? { color: activeChatTheme.outgoingText }
+                                  : null,
+                                !mine && activeChatTheme
+                                  ? { color: activeChatTheme.incomingText }
+                                  : null,
                               ]}
                             >
                               {item.body}
                             </Text>
                           )}
+
+                          {linkPreview ? (
+                            <Pressable
+                              onPress={() => void Linking.openURL(linkPreview.url)}
+                              accessibilityRole="link"
+                              accessibilityLabel={`Open link ${linkPreview.host}`}
+                              style={lumoStyles.linkPreview}
+                            >
+                              <View style={lumoStyles.linkPreviewIcon}>
+                                <Ionicons
+                                  name="link-outline"
+                                  size={16}
+                                  color={palette.accent}
+                                />
+                              </View>
+                              <View style={lumoStyles.linkPreviewTextWrap}>
+                                <Text style={lumoStyles.linkPreviewHost} numberOfLines={1}>
+                                  {linkPreview.host}
+                                </Text>
+                                {!!linkPreview.path && (
+                                  <Text style={lumoStyles.linkPreviewPath} numberOfLines={1}>
+                                    {linkPreview.path}
+                                  </Text>
+                                )}
+                              </View>
+                              <Ionicons name="open-outline" size={14} color={palette.muted} />
+                            </Pressable>
+                          ) : null}
 
                           {!!item.edited_at && (
                             <Text
@@ -1843,17 +2306,20 @@ export default function Chat() {
                             {mine && (
                               <Ionicons
                                 name={
-                                  item.read_at ? "checkmark-done" : "checkmark"
+                                  item.read_at && otherReadReceiptsEnabled
+                                    ? "checkmark-done"
+                                    : "checkmark"
                                 }
                                 size={15}
                                 color={
-                                  item.read_at
+                                  item.read_at && otherReadReceiptsEnabled
                                     ? palette.lime
                                     : resolveThemeColor("rgba(255,255,255,0.74)", "color")
                                 }
                               />
                             )}
                           </View>
+                          </WhitespaceSafeChildren>
                         </Pressable>
                         </MessageActionSurface>
                         {chatFeaturesAvailable && (
@@ -1916,7 +2382,7 @@ export default function Chat() {
                       <View style={lumoStyles.emptyIllustration}>
                         <DecorativeOrb
                           size={90}
-                          color={resolveThemeColor("rgba(216,255,114,0.30)", "color")}
+                          color={palette.neutralGlow}
                           style={lumoStyles.emptyHalo}
                         />
                         <View style={lumoStyles.emptyMainIcon}>
@@ -2184,7 +2650,7 @@ export default function Chat() {
                   }
                   placeholderTextColor={palette.mutedDim}
                   value={text}
-                  onChangeText={setText}
+                  onChangeText={handleComposerTextChange}
                   maxLength={2000}
                   multiline
                   textAlignVertical="center"
@@ -2313,7 +2779,86 @@ export default function Chat() {
         initialIndex={Math.max(0, selectedMediaIndex)}
         onClose={() => setSelectedMediaId(null)}
         onDownload={downloadViewerMedia}
-      /><Modal
+      />
+
+      <Modal
+        visible={showChatThemePicker}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowChatThemePicker(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: "rgba(3,5,8,0.76)", justifyContent: "center", paddingHorizontal: 22, paddingVertical: 28 }}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setShowChatThemePicker(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Close chat themes"
+          />
+          <View style={{ width: "100%", maxWidth: 420, alignSelf: "center", padding: 18, borderRadius: 24, backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.line, gap: 13 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={{ color: palette.ink, fontSize: 18, fontWeight: "900", letterSpacing: -0.4 }}>Chat themes</Text>
+                <Text style={{ color: palette.muted, fontSize: 11 }}>Choose a look for this conversation only.</Text>
+              </View>
+              <Pressable
+                onPress={() => setShowChatThemePicker(false)}
+                style={{ width: 34, height: 34, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: palette.surfaceRaised, borderWidth: 1, borderColor: palette.line }}
+                accessibilityRole="button"
+                accessibilityLabel="Close chat themes"
+              >
+                <Ionicons name="close" size={18} color={palette.ink} />
+              </Pressable>
+            </View>
+            <View style={{ gap: 8 }}>
+              {CHAT_THEME_CHOICES.map((choice) => {
+                const selected = conversationPreferences.theme_key === choice.key;
+                const preset = choice.key === "classic" ? null : CHAT_THEME_PRESETS[choice.key];
+                const outgoing = preset?.outgoing ?? palette.lime;
+                const incoming = preset?.incoming ?? palette.incoming;
+                return (
+                  <Pressable
+                    key={choice.key}
+                    onPress={() => {
+                      void (async () => {
+                        const saved = await saveConversationPreferences({ theme_key: choice.key });
+                        if (saved) setShowChatThemePicker(false);
+                      })();
+                    }}
+                    style={{
+                      minHeight: 66,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 11,
+                      paddingHorizontal: 11,
+                      paddingVertical: 9,
+                      borderRadius: 15,
+                      borderWidth: 1,
+                      borderColor: selected ? palette.accent : palette.line,
+                      backgroundColor: selected ? palette.surfaceSoft : palette.surfaceRaised,
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected }}
+                  >
+                    <View style={{ width: 54, height: 42, borderRadius: 12, padding: 6, justifyContent: "center", gap: 4, backgroundColor: palette.canvas, borderWidth: 1, borderColor: palette.line }}>
+                      <View style={{ width: 25, height: 7, borderRadius: 5, backgroundColor: outgoing, alignSelf: "flex-end" }} />
+                      <View style={{ width: 30, height: 7, borderRadius: 5, backgroundColor: incoming }} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                      <Text style={{ color: selected ? palette.accent : palette.ink, fontSize: 12, fontWeight: "800" }}>{choice.title}</Text>
+                      <Text style={{ color: palette.muted, fontSize: 10 }}>{choice.description}</Text>
+                    </View>
+                    <Ionicons name={selected ? "checkmark-circle" : "ellipse-outline"} size={19} color={selected ? palette.accent : palette.muted} />
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={{ color: palette.muted, fontSize: 9, lineHeight: 14 }}>This preference is saved to your account and does not change the other person's chat theme.</Text>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
         visible={selectedMessage !== null}
         transparent
         animationType="fade"
@@ -2571,7 +3116,7 @@ export default function Chat() {
         onRequestClose={() => setCallType(null)}
       >
         <SafeAreaView style={lumoStyles.callScreen}>
-          <StatusBar barStyle="light-content" />
+          <StatusBar barStyle={theme === "light" ? "dark-content" : "light-content"} />
           <View style={lumoStyles.callHeader}>
             <View style={lumoStyles.callTypeBadge}>
               <Ionicons
@@ -2732,9 +3277,9 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#1D1A29",
+    backgroundColor: palette.surfaceRaised,
     borderWidth: 1,
-    borderColor: "#302A40",
+    borderColor: palette.line,
   },
   profilePressable: {
     flex: 1,
@@ -2749,9 +3294,9 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: palette.accentTint,
+    backgroundColor: palette.surfaceRaised,
     borderWidth: 1,
-    borderColor: "rgba(167,139,250,0.55)",
+    borderColor: palette.line,
   },
   avatarSpark: {
     position: "absolute",
@@ -2926,7 +3471,7 @@ const styles = StyleSheet.create({
     backgroundColor: palette.lime,
     borderBottomRightRadius: 6,
     borderWidth: 1,
-    borderColor: "rgba(216,255,114,0.45)",
+    borderColor: palette.lime,
     shadowColor: palette.lime,
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.18,
@@ -2957,7 +3502,7 @@ const styles = StyleSheet.create({
     height: 244,
     maxWidth: "100%",
     borderRadius: 15,
-    backgroundColor: "#211D2D",
+    backgroundColor: palette.surfaceRaised,
   },
   photoExpandBadge: {
     position: "absolute",
@@ -2979,13 +3524,13 @@ const styles = StyleSheet.create({
     aspectRatio: 1.47,
     borderRadius: 15,
     overflow: "hidden",
-    backgroundColor: "#211733",
+    backgroundColor: palette.surfaceRaised,
     alignItems: "center",
     justifyContent: "center",
   },
   videoBackdropFallback: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: "#211733",
+    backgroundColor: palette.surfaceRaised,
   },
   videoOrb: {
     left: 52,
@@ -3014,7 +3559,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 9,
     borderWidth: 1,
-    borderColor: "#413551",
+    borderColor: palette.line,
   },
   videoTagText: {
     color: palette.ink,
@@ -3026,7 +3571,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 10,
     bottom: 13,
-    color: "#D1C9E4",
+    color: palette.muted,
     fontSize: 10,
     fontWeight: "600",
   },
@@ -3046,6 +3591,41 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 21,
     letterSpacing: 0.02,
+  },
+  linkPreview: {
+    minHeight: 52,
+    maxWidth: 280,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.10)',
+    borderWidth: 1,
+    borderColor: palette.line,
+  },
+  linkPreviewIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: palette.surfaceRaised,
+  },
+  linkPreviewTextWrap: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  linkPreviewHost: {
+    color: palette.ink,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  linkPreviewPath: {
+    color: palette.muted,
+    fontSize: 10,
   },
   forwardedLabel: {
     color: palette.lime,
@@ -3075,13 +3655,13 @@ const styles = StyleSheet.create({
     fontWeight: "800",
   },
   replyPreviewBody: {
-    color: "#D5DCCB",
+    color: palette.muted,
     fontSize: 10,
     marginTop: 2,
   },
   editedLabel: {
     alignSelf: "flex-end",
-    color: "#E4DAFF",
+    color: palette.muted,
     fontSize: 9,
     fontStyle: "italic",
   },
@@ -3486,7 +4066,7 @@ const styles = StyleSheet.create({
     width: 52,
     height: 52,
     borderRadius: 13,
-    backgroundColor: "#211D2D",
+    backgroundColor: palette.surfaceRaised,
   },
   attachmentVideoIcon: {
     width: 52,
@@ -3719,9 +4299,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 13,
-    backgroundColor: "rgba(26,23,36,0.92)",
+    backgroundColor: palette.surfaceRaised,
     borderWidth: 1,
-    borderColor: "#2B3440",
+    borderColor: palette.line,
   },
   viewerLiveDot: {
     width: 6,
@@ -3916,12 +4496,12 @@ const styles = StyleSheet.create({
     gap: 9,
     paddingHorizontal: 12,
     borderRadius: 16,
-    backgroundColor: '#151A12',
+    backgroundColor: palette.surfaceRaised,
     borderWidth: 1,
-    borderColor: '#2D3726',
+    borderColor: palette.line,
   },
   actionSecondaryText: {
-    color: '#EDF1E7',
+    color: palette.ink,
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 0.1,
@@ -3935,12 +4515,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 13,
     borderRadius: 15,
-    backgroundColor: '#A93148',
+    backgroundColor: palette.dangerSoft,
     borderWidth: 1,
-    borderColor: '#D05A70',
+    borderColor: palette.danger,
   },
   actionDangerText: {
-    color: '#FFFFFF',
+    color: palette.danger,
     fontSize: 12,
     fontWeight: '800',
   },
@@ -3961,11 +4541,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
     borderRadius: 15,
     borderWidth: 1,
-    borderColor: '#542B35',
-    backgroundColor: '#211418',
+    borderColor: palette.danger,
+    backgroundColor: palette.dangerSoft,
   },
   actionDeleteText: {
-    color: '#FF9CAA',
+    color: palette.danger,
     fontSize: 12,
     fontWeight: '800',
   },
@@ -3981,9 +4561,9 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(26,23,36,0.94)",
+    backgroundColor: palette.surfaceRaised,
     borderWidth: 1,
-    borderColor: "#2B3440",
+    borderColor: palette.line,
   },
   modalImage: {
     width: "100%",
@@ -4004,18 +4584,18 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingHorizontal: 13,
     paddingVertical: 10,
-    backgroundColor: "rgba(26,23,36,0.92)",
+    backgroundColor: palette.surfaceRaised,
     borderWidth: 1,
-    borderColor: "#2B3440",
+    borderColor: palette.line,
   },
   viewerBottomText: {
-    color: "#D9D4E7",
+    color: palette.ink,
     fontSize: 11,
     fontWeight: "600",
   },
   callScreen: {
     flex: 1,
-    backgroundColor: "#090C12",
+    backgroundColor: palette.canvas,
     justifyContent: "space-between",
     alignItems: "center",
     paddingVertical: 36,
@@ -4054,13 +4634,13 @@ const styles = StyleSheet.create({
   callAvatarGlow: {
     padding: 10,
     borderRadius: 80,
-    backgroundColor: "rgba(216,255,114,0.08)",
+    backgroundColor: palette.surfaceRaised,
   },
   callAvatarRing: {
     padding: 5,
     borderRadius: 72,
     borderWidth: 2,
-    borderColor: palette.lime,
+    borderColor: palette.line,
   },
   callName: {
     fontSize: 26,

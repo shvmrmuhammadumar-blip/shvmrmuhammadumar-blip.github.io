@@ -27,3 +27,8 @@ android/hs_err_pid*.log
 .tmp-live-branch/
 .tmp-live-design/
 .tmp-responsive-qa/
+
+# Other local QA artifacts, generated web exports, and recovery backups
+.tmp-*
+voice-qr-backup-*/
+*.remote.tmp.ts

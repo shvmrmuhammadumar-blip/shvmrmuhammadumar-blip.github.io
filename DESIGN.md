@@ -1,6 +1,6 @@
 ---
 name: Lumo
-description: Premium social ecosystem with a calm graphite foundation and precise glass surfaces.
+description: Premium social ecosystem with a calm graphite foundation and clear, durable surfaces.
 colors:
   background: "#090C12"
   surface: "#12161C"
@@ -53,7 +53,7 @@ components:
 
 ## Visual direction
 
-Soft Apple-inspired premium UI with refined glassmorphism. Lumo's foundation is Obsidian (`#090C12`), layered graphite surfaces, soft silver typography, and a restrained ice-silver accent. The UI should feel tactile and calm rather than neon, playful, or aggressively futuristic.
+Premium, restrained product UI. Lumo's foundation is Obsidian (`#090C12`), solid graphite surfaces, soft silver typography, and a restrained ice-silver accent. The UI should feel precise and calm rather than neon, playful, translucent, or aggressively futuristic.
 
 ## Color roles
 
@@ -65,7 +65,7 @@ Soft Apple-inspired premium UI with refined glassmorphism. Lumo's foundation is 
 - **Accent:** `#B9C7D6` — focused actions, current navigation, and key progress.
 - **Semantic colors:** muted rose for likes/destructive warnings, sage for success, and desaturated blue for verified identity.
 
-Do not use lime as the visual identity. Avoid saturated purple, rainbow gradients, bright decorative glows, and excessive blur. Preserve enough contrast for text and controls.
+Keep the Obsidian palette's silver identity intact. Use the existing theme accent consistently for primary actions and selected states. Prefer solid, clearly separated surfaces and restrained borders. Avoid translucent layers, backdrop blur, saturated purple, rainbow gradients and bright decorative glows.
 
 ## Typography and layout
 
@@ -73,9 +73,9 @@ Use the platform system font for native controls and reading. Titles use compact
 
 The app has three layout modes: mobile bottom navigation, tablet compact navigation rail, and desktop labeled sidebar. Content surfaces should recompose around available width rather than simply stretch phone layouts.
 
-## Glass surfaces
+## Surfaces
 
-Glass is a material, not a decoration: use translucent fills, a fine edge, and subtle depth only for overlays, navigation, and layered controls. Keep long-form reading surfaces mostly opaque for legibility.
+Use solid, theme-aware surfaces with clear hierarchy. Keep overlays and navigation visually distinct without blur or translucent material effects.
 
 ## Interaction and accessibility
 

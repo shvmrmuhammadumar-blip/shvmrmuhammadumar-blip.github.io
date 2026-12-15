@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   ActivityIndicator,
   Alert,
@@ -25,6 +25,7 @@ import {
 } from '../../lib/resumable-upload';
 import { useThemedStyles } from "../../lib/theme-styles";
 import { colors } from '../../lib/theme';
+import { getUserFacingError } from '../../lib/user-facing-error';
 
 const COLORS = {
   get background() { return colors.bg; },
@@ -110,9 +111,7 @@ export function ChannelMediaUpload({
       uploadedPathRef.current = null;
       setVisible(true);
     } catch (error) {
-      const message = error instanceof Error
-        ? error.message
-        : 'Faylni tanlashda xatolik yuz berdi.';
+      const message = getUserFacingError(error, { context: 'permission', fallback: 'Could not open the file picker. Check your device permissions.', operation: 'choose channel attachment' });
 
       setErrorMessage(message);
       Alert.alert('Attachment unavailable', message);
@@ -159,7 +158,7 @@ export function ChannelMediaUpload({
         // The media post is already published; a feed refresh must not delete it.
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Yuklashda xatolik yuz berdi.';
+      const message = getUserFacingError(error, { context: 'upload', operation: 'upload channel media' });
       setErrorMessage(message);
 
       // If the object reached Storage but the post row failed, remove the orphaned file.

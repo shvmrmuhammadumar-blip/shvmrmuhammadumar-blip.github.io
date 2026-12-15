@@ -1,5 +1,6 @@
 
 import { supabase } from './supabase';
+import { getChatPreviewTransform } from './media-settings';
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'file';
 
@@ -298,6 +299,7 @@ export async function getSignedMediaResources(
 
   const originalUrl = originalResult.data.signedUrl;
 
+  const previewTransform = await getChatPreviewTransform();
   let previewUrl: string | null = null;
 
   if (mediaKind === 'image') {
@@ -306,10 +308,10 @@ export async function getSignedMediaResources(
       SIGNED_URL_TTL,
       {
         transform: {
-          width: 640,
-          height: 640,
+          width: previewTransform.width,
+          height: previewTransform.height,
           resize: 'contain',
-          quality: 70,
+          quality: previewTransform.quality,
         },
       },
     );

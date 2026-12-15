@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 import { supabase } from './supabase';
+import { getImagePickerQuality } from './media-settings';
 import {
   ResumableUpload,
   type UploadProgress,
@@ -169,7 +170,7 @@ export async function pickChannelMedia(
       mediaTypes: ['images', 'videos'],
       allowsEditing: false,
       allowsMultipleSelection: false,
-      quality: 1,
+      quality: await getImagePickerQuality(1),
     });
 
     if (result.canceled || !result.assets?.length) {

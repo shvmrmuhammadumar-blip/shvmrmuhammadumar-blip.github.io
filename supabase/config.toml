@@ -448,3 +448,6 @@ verify_jwt = false
 
 [functions.developer-payment-webhook]
 verify_jwt = false
+
+[functions.lumo-support-requests]
+verify_jwt = true

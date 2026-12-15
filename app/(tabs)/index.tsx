@@ -1,28 +1,30 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import type { ListViewToken } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import PostCard from '../../components/PostCard';
-import UniversalForwardModal from '../../components/UniversalForwardModal';
+const UniversalForwardModal = lazy(() => import('../../components/UniversalForwardModal'));
 import type { ForwardSource } from '../../components/UniversalForwardModal';
 import StoriesBar from '../../components/StoriesBar';
 import { Alert } from '../../lib/alert';
 import { useAuth } from '../../lib/auth';
 import { supabase } from '../../lib/supabase';
 import { POST_SELECT, setLike, toggleLikeLocally } from '../../lib/api';
+import { rankFeedPosts } from '../../lib/feed-ranking';
+import { getEquippedProfileFrames } from '../../lib/profile-cosmetics';
+import type { ProfileFrameSlug } from '../../components/ProfileCosmeticFrame';
 import { trackContentOpen } from '../../lib/studio-analytics';
 import { colors } from '../../lib/theme';
 import { usePreferences } from '../../lib/preferences';
+import { getUserFacingError } from '../../lib/user-facing-error';
 import type { Post } from '../../lib/types';
 import { useThemedStyles } from "../../lib/theme-styles";
 
 type FeedFilter = 'for-you' | 'following';
 
 function getErrorMessage(error: unknown) {
-  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') return error.message;
-  if (typeof error === 'string') return error;
-  return 'Could not load your feed. Please try again.';
+  return getUserFacingError(error, { context: 'load', operation: 'load feed' });
 }
 
 export default function Feed() {
@@ -34,10 +36,12 @@ export default function Feed() {
   const [posts, setPosts] = useState<Post[]>([]);
   const [savedPostIds, setSavedPostIds] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<FeedFilter>('for-you');
+  const [sensitiveContentMode, setSensitiveContentMode] = useState<'show' | 'blur' | 'hide'>('blur');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [forwardSource, setForwardSource] = useState<ForwardSource | null>(null);
+  const [profileFrameSlugs, setProfileFrameSlugs] = useState<Record<string, ProfileFrameSlug>>({});
 
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 55, minimumViewTime: 250 }).current;
   const onViewableItemsChanged = useRef(
@@ -52,22 +56,72 @@ export default function Feed() {
   ).current;
 
   const load = useCallback(async () => {
-    const [{ data: follows, error: followsError }, { data: savedRows, error: savedError }] = await Promise.all([
+    // Saved-post state is secondary UI data. Start it in parallel, but do not
+    // let a slow saved_post query block the first feed render.
+    const savedPostsPromise = supabase
+      .from('saved_post')
+      .select('post_id')
+      .eq('user_id', me);
+
+    const [
+      { data: follows, error: followsError },
+      { data: contentSettings, error: contentSettingsError },
+    ] = await Promise.all([
       supabase.from('follows').select('following_id').eq('follower_id', me),
-      supabase.from('saved_post').select('post_id').eq('user_id', me),
+      (supabase as any).from('content_preferences')
+        .select('recommendations_enabled, sensitive_content_mode')
+        .eq('user_id', me)
+        .maybeSingle(),
     ]);
     if (followsError) throw followsError;
-    if (!savedError && savedRows) setSavedPostIds(new Set(savedRows.map((row: { post_id: string }) => row.post_id)));
+    if (contentSettingsError) throw contentSettingsError;
 
-    let request = supabase.from('posts').select(POST_SELECT)
+    void Promise.resolve(savedPostsPromise)
+      .then(({ data: savedRows, error: savedError }) => {
+        if (!savedError && savedRows) {
+          setSavedPostIds(new Set(savedRows.map((row) => row.post_id)));
+        }
+      })
+      .catch(() => undefined);
+
+    const recommendationsEnabled = contentSettings?.recommendations_enabled ?? true;
+    const nextSensitiveMode = contentSettings?.sensitive_content_mode ?? 'blur';
+    setSensitiveContentMode(nextSensitiveMode);
+
+    const followingIds = [...new Set((follows ?? []).map((follow) => follow.following_id))];
+    const followedIds = [...new Set([me, ...followingIds])];
+    if (filter === 'following' && followingIds.length === 0) {
+      setPosts([]);
+      setProfileFrameSlugs({});
+      setLoadError('');
+      return;
+    }
+
+    let request = (supabase as any).from('posts').select(POST_SELECT)
       .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(50);
     if (filter === 'following') {
-      const ids = [...new Set([me, ...(follows ?? []).map((follow) => follow.following_id)])];
-      request = request.in('user_id', ids);
+      request = request.in('user_id', followingIds);
+    } else if (!recommendationsEnabled) {
+      request = request.in('user_id', followedIds);
+    }
+    if (nextSensitiveMode === 'hide') {
+      request = request.eq('is_sensitive', false);
     }
     const { data, error } = await request;
     if (error) throw error;
-    setPosts((data as unknown as Post[]) ?? []);
+
+    const loadedPosts = (data as unknown as Post[]) ?? [];
+    const visiblePosts = filter === 'for-you' && recommendationsEnabled
+      ? rankFeedPosts(loadedPosts, followedIds)
+      : loadedPosts;
+    setPosts(visiblePosts);
+    void getEquippedProfileFrames([...new Set(loadedPosts.map((post) => post.user_id))])
+      .then((frames) => {
+        const next: Record<string, ProfileFrameSlug> = {};
+        for (const [userId, frame] of Object.entries(frames)) next[userId] = frame.slug;
+        setProfileFrameSlugs(next);
+      })
+      .catch(() => setProfileFrameSlugs({}));
     setLoadError('');
   }, [filter, me]);
 
@@ -177,7 +231,7 @@ export default function Feed() {
         onViewableItemsChanged={onViewableItemsChanged}
         ListHeaderComponent={header}
         renderItem={({ item }) => (
-          <PostCard post={item} autoPlayVideo={false} myId={me} onLike={onLike}
+          <PostCard post={item} autoPlayVideo={false} myId={me} profileFrameSlug={profileFrameSlugs[item.user_id]} sensitiveContentMode={sensitiveContentMode} onLike={onLike}
             onOpenComments={(post) => router.push('/post/' + post.id)}
             onOpenUser={(id) => router.push(id === me ? '/profile' : '/user/' + id)}
             isSaved={savedPostIds.has(item.id)} onSave={onSave} onDeletePost={onDeletePost}
@@ -194,8 +248,17 @@ export default function Feed() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accent} colors={[palette.accent]} />}
         style={[lumoStyles.list, { backgroundColor: palette.bg }]} contentContainerStyle={lumoStyles.listContent} showsVerticalScrollIndicator={false}
       />
-      <UniversalForwardModal visible={!!forwardSource} userId={me} source={forwardSource}
-        onClose={() => setForwardSource(null)} onSuccess={() => setForwardSource(null)} />
+      {forwardSource ? (
+        <Suspense fallback={null}>
+          <UniversalForwardModal
+            visible
+            userId={me}
+            source={forwardSource}
+            onClose={() => setForwardSource(null)}
+            onSuccess={() => setForwardSource(null)}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

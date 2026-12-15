@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Alert } from '../../../lib/alert';
 import { useAuth } from '../../../lib/auth';
 import { colors } from '../../../lib/theme';

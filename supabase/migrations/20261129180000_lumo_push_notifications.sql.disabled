@@ -1,0 +1,161 @@
+-- LUMO device push delivery.
+-- Notification rows remain the source of truth; push is an additional delivery channel.
+
+create schema if not exists extensions;
+create extension if not exists pg_net with schema extensions;
+
+do $$
+begin
+  if to_regclass('public.notifications') is null then
+    raise exception
+      'LUMO push setup requires public.notifications. Apply the notification schema before this migration.';
+  end if;
+end
+$$;
+
+create table if not exists public.expo_push_tokens (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  expo_push_token text not null unique,
+  platform text not null check (platform in ('android', 'ios')),
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint expo_push_tokens_format_check check (
+    expo_push_token like 'ExpoPushToken[%]'
+    or expo_push_token like 'ExponentPushToken[%]'
+  )
+);
+
+create index if not exists expo_push_tokens_user_active_idx
+  on public.expo_push_tokens (user_id)
+  where is_active = true;
+
+alter table public.expo_push_tokens enable row level security;
+
+revoke all on table public.expo_push_tokens from anon;
+grant select, insert, update, delete on table public.expo_push_tokens to authenticated;
+
+drop policy if exists "Users manage their own Expo push tokens"
+  on public.expo_push_tokens;
+
+create policy "Users manage their own Expo push tokens"
+  on public.expo_push_tokens
+  for all
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create or replace function public.push_lumo_notification_to_expo()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public, net
+as $$
+declare
+  v_actor_name text;
+  v_title text := 'LUMO';
+  v_body text;
+  v_push_token text;
+  v_target_url text;
+  v_payload jsonb;
+begin
+  if new.actor_id is not null and new.actor_id = new.user_id then
+    return new;
+  end if;
+
+  select p.username
+    into v_actor_name
+  from public.profiles p
+  where p.id = new.actor_id;
+
+  v_actor_name := coalesce(nullif(v_actor_name, ''), 'Someone');
+
+  v_body := case new.type
+    when 'like' then '@' || v_actor_name || ' liked your post'
+    when 'comment' then '@' || v_actor_name || ' commented on your post'
+    when 'follow' then '@' || v_actor_name || ' started following you'
+    when 'mention' then '@' || v_actor_name || ' mentioned you'
+    when 'message' then '@' || v_actor_name || ' sent you a message'
+    when 'story' then '@' || v_actor_name || ' shared a story'
+    else '@' || v_actor_name || ' sent you an update'
+  end;
+
+  if new.post_id is not null then
+    v_target_url := '/post/' || new.post_id::text;
+  elsif new.type = 'message' then
+    v_target_url := '/(tabs)/messages';
+  elsif new.actor_id is not null then
+    v_target_url := '/user/' || new.actor_id::text;
+  else
+    v_target_url := '/(tabs)';
+  end if;
+
+  v_payload := jsonb_build_object(
+    'notificationId', new.id,
+    'type', new.type,
+    'actorId', new.actor_id,
+    'postId', new.post_id,
+    'commentId', new.comment_id,
+    'url', v_target_url
+  );
+
+  for v_push_token in
+    select token.expo_push_token
+    from public.expo_push_tokens token
+    where token.user_id = new.user_id
+      and token.is_active = true
+  loop
+    perform net.http_post(
+      url := 'https://exp.host/--/api/v2/push/send',
+      body := jsonb_build_object(
+        'to', v_push_token,
+        'title', v_title,
+        'body', v_body,
+        'sound', 'default',
+        'priority', 'high',
+        'channelId', 'lumo-activity',
+        'data', v_payload
+      ),
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'Accept', 'application/json'
+      ),
+      timeout_milliseconds := 5000
+    );
+  end loop;
+
+  return new;
+exception
+  when others then
+    -- A provider outage must never roll back the original in-app notification.
+    raise warning '[LUMO push] Could not queue push notification: %', SQLERRM;
+    return new;
+end;
+$$;
+
+revoke all on function public.push_lumo_notification_to_expo() from public;
+revoke all on function public.push_lumo_notification_to_expo() from anon, authenticated;
+
+drop trigger if exists notifications_push_after_insert on public.notifications;
+
+create trigger notifications_push_after_insert
+  after insert on public.notifications
+  for each row
+  execute function public.push_lumo_notification_to_expo();
+
+do $$
+begin
+  if exists (
+    select 1 from pg_publication where pubname = 'supabase_realtime'
+  ) and not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'notifications'
+  ) then
+    alter publication supabase_realtime add table public.notifications;
+  end if;
+end
+$$;

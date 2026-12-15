@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   Room,
   RoomEvent,
@@ -311,8 +311,8 @@ export default function DirectCallRoomWeb(props: Props) {
 }
 
 const styles = StyleSheet.create({
-  overlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 10000, backgroundColor: "#090C12", alignItems: "center", justifyContent: "space-between", paddingVertical: 26, paddingHorizontal: 20 },
-  header: { width: "100%", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  overlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 10000, backgroundColor: "#090C12", alignItems: "center", justifyContent: "space-between", paddingVertical: 20, paddingHorizontal: 12 },
+  header: { width: "100%", minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 },
   liveBadge: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: "#1A2415", borderWidth: 1, borderColor: "#35452A", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: "#E6B85C" },
   dotActive: { backgroundColor: "#D8FF72" },
@@ -322,7 +322,7 @@ const styles = StyleSheet.create({
   enableAudioText: { color: "#081009", fontSize: 10, fontWeight: "900" },
   stage: { flex: 1, width: "100%", alignItems: "center", justifyContent: "center", padding: 10 },
   videoGrid: { width: "100%", height: "100%", flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: 10 },
-  videoTile: { width: "48%", minWidth: 220, maxWidth: 580, height: "80%", maxHeight: 640, borderRadius: 22, backgroundColor: "#171D24", overflow: "hidden", position: "relative" },
+  videoTile: { width: "48%", minWidth: 0, maxWidth: 580, height: "80%", maxHeight: 640, borderRadius: 22, backgroundColor: "#171D24", overflow: "hidden", position: "relative" },
   localTile: { width: 160, height: 210, minWidth: 0, position: "absolute", right: 12, top: 12, zIndex: 2, borderWidth: 1, borderColor: "#D8FF72" },
   videoLabel: { position: "absolute", left: 10, bottom: 10, color: "#FFFFFF", fontSize: 11, fontWeight: "800", backgroundColor: "rgba(0,0,0,0.55)", paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9 },
   avatarWrap: { alignItems: "center", justifyContent: "center", gap: 12 },

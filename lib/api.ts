@@ -1,5 +1,6 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import { getImagePickerQuality } from './media-settings';
 import { Platform } from 'react-native';
 import { supabase } from './supabase';
 import type { MessageType, Post } from './types';
@@ -54,7 +55,7 @@ export async function pickChatMedia(): Promise<PickedChatMedia | null> {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images', 'videos'],
     allowsEditing: false,
-    quality: 0.85,
+    quality: await getImagePickerQuality(0.85),
     videoMaxDuration: 180,
   });
   if (result.canceled || !result.assets[0]) return null;
@@ -84,7 +85,7 @@ export async function pickPostMedia(): Promise<PickedPostMedia | null> {
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images", "videos"],
     allowsEditing: false,
-    quality: 0.85,
+    quality: await getImagePickerQuality(0.85),
     videoMaxDuration: 180,
     ...(Platform.OS === 'android' ? { legacy: true, defaultTab: 'photos' as const } : {}),
   });
@@ -187,7 +188,7 @@ export async function getChatMediaDownloadUrl(path: string, fileName: string): P
 
 // Columns + related rows needed to draw a post card.
 export const POST_SELECT =
-  'id, user_id, image_url, video_url, media_type, media_path, media_mime_type, media_file_name, caption, created_at, profiles!posts_user_id_fkey(username, avatar_url), likes(user_id), comments(count)';
+  'id, user_id, image_url, video_url, media_type, media_path, media_mime_type, media_file_name, caption, is_sensitive, created_at, profiles!posts_user_id_fkey(username, avatar_url), likes(user_id), comments(count)';
 
 export async function pickImage(aspect: [number, number] = [1, 1]): Promise<string | null> {
   const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -198,7 +199,7 @@ export async function pickImage(aspect: [number, number] = [1, 1]): Promise<stri
     mediaTypes: ['images'],
     allowsEditing: true,
     aspect,
-    quality: 0.7,
+    quality: await getImagePickerQuality(0.7),
     ...(Platform.OS === 'android' ? { legacy: true, defaultTab: 'photos' as const } : {}),
   });
   if (result.canceled || !result.assets[0]) return null;
@@ -272,17 +273,30 @@ export async function uploadPostMedia(
   const uniquePart = `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const path = `${userId}/${mediaKind}-${uniquePart}.${extension}`;
 
-  const { error } = await supabase.storage.from("images").upload(path, buffer, {
+  const bucket = mediaKind === "story" ? "story-media" : "images";
+  const { error } = await supabase.storage.from(bucket).upload(path, buffer, {
     contentType: media.mimeType || inferMimeType(media.fileName, media.type),
     upsert: false,
   });
 
   if (error) throw error;
 
-  const publicUrl = supabase.storage.from("images").getPublicUrl(path).data.publicUrl;
+  const publicUrl = mediaKind === "story"
+    ? ""
+    : supabase.storage.from("images").getPublicUrl(path).data.publicUrl;
 
   return { path, publicUrl };
 }
+export async function getStoryMediaUrl(path: string, expiresIn = 60 * 60): Promise<string> {
+  const { data, error } = await supabase.storage
+    .from('story-media')
+    .createSignedUrl(path, expiresIn);
+  if (error || !data?.signedUrl) {
+    throw error ?? new Error('Could not open this story media.');
+  }
+  return data.signedUrl;
+}
+
 export async function setLike(postId: string, userId: string, like: boolean) {
   if (like) {
     const { error } = await supabase.from('likes').insert({ post_id: postId, user_id: userId });

@@ -1,6 +1,6 @@
 import React from "react";
 import { Image } from "expo-image";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { colors } from "../../lib/theme";
 import type { MarketListing } from "../../lib/market";

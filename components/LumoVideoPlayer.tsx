@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { useEvent, useEventListener } from "expo";
 import { VideoView, useVideoPlayer } from "expo-video";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAuth } from "../lib/auth";
 import { createContentSessionKey, trackContentPlayback } from "../lib/studio-analytics";
 import { colors } from "../lib/theme";

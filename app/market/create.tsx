@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Image } from "expo-image";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
+import { getImagePickerQuality } from "../../lib/media-settings";
 import {
   ActivityIndicator,
   Pressable,
@@ -128,7 +129,7 @@ export default function CreateMarketListingScreen() {
         mediaTypes: ["images"],
         allowsMultipleSelection: true,
         selectionLimit: MARKET_IMAGE_LIMIT,
-        quality: 0.88,
+        quality: await getImagePickerQuality(0.88),
       });
 
       if (result.canceled || !result.assets?.length) return;

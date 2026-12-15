@@ -14,6 +14,7 @@ import {
 import { Alert } from '../lib/alert';
 import { Image } from 'expo-image';
 import { useAuth } from '../lib/auth';
+import { getUserFacingError } from '../lib/user-facing-error';
 import { isConfigured } from '../lib/supabase';
 import { colors } from '../lib/theme';
 import { useThemedStyles, resolveThemeColor } from "../lib/theme-styles";
@@ -65,7 +66,7 @@ export default function Login() {
         : await signUp(email, password, username);
       if (message) Alert.alert(mode === 'login' ? 'Login' : 'Sign up', message);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Please try again.';
+      const message = getUserFacingError(error, { context: 'auth', operation: mode === 'login' ? 'login' : 'sign up' });
       Alert.alert(mode === 'login' ? 'Login failed' : 'Sign up failed', message);
     } finally {
       setBusy(false);

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Image } from 'expo-image';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { usePathname, useRouter, useSegments } from 'expo-router';
 import { getAppContentWidth, getStudioBodyWidth } from '../../lib/responsive';
 import { colors, radii } from '../../lib/theme';

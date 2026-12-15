@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect, useLocalSearchParams, useRouter, useSegments } from "expo-router";
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { useAuth } from "../../lib/auth";
 import { getMarketFavoriteIds, getMarketListings, type MarketKind, type MarketListing } from "../../lib/market";
 import { getOfficialCatalog, getPlatformRoles, type OfficialProduct, type OfficialStore, type PlatformRole } from "../../lib/market-official";
 import { colors } from "../../lib/theme";
+import { getUserFacingError } from "../../lib/user-facing-error";
 import MarketListingCard from "../../components/market/MarketListingCard";
 import { getAppContentWidth, getMarketGridMetrics } from "../../lib/responsive";
 import { useThemedStyles } from "../../lib/theme-styles";
@@ -103,7 +104,7 @@ export default function MarketScreen() {
         setListings(await getMarketListings({ kind, limit: 100 })); setOfficialProducts([]);
       }
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Market ma’lumotlarini yuklab bo‘lmadi.");
+      setError(getUserFacingError(loadError, { context: 'load', operation: 'load market' }));
     } finally { setLoading(false); setRefreshing(false); }
   }, [activeTab, communityKind, userId]);
 

@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { StudioFrame, StudioPanel } from '../../components/studio/StudioFrame';
 import { getPlatformRoles, resolvePlatformAccessRole, type PlatformAccessRole, type PlatformRole } from '../../lib/market-official';
 import { useAuth } from '../../lib/auth';

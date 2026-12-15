@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Avatar from '../../components/Avatar';
 import { LumoModulePage, LumoPanel } from '../../components/LumoModulePage';
 import { useAuth } from '../../lib/auth';
@@ -9,6 +9,7 @@ import { colors } from '../../lib/theme';
 import { getMyGroups, type GroupSummary } from '../../lib/groups';
 import { getMyChannels, getPublicChannels, type Channel, type ChannelSummary } from '../../lib/channels';
 import { useThemedStyles } from "../../lib/theme-styles";
+import { getUserFacingError } from '../../lib/user-facing-error';
 
 export default function SpacesScreen() {
   const lumoStyles = useThemedStyles(styles);
@@ -33,7 +34,7 @@ export default function SpacesScreen() {
     let active = true;
     setLoading(true);
     loadMine().catch((error: unknown) => {
-      if (active) setErrorText(error instanceof Error ? error.message : 'Could not load your spaces.');
+      if (active) setErrorText(getUserFacingError(error, { context: 'load', operation: 'load spaces' }));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [loadMine]));
@@ -44,7 +45,7 @@ export default function SpacesScreen() {
       getPublicChannels(query, 20).then((rows) => {
         if (active) setDiscover(rows.filter((row) => !channels.some((mine) => mine.id === row.id)));
       }).catch((error: unknown) => {
-        if (active) setErrorText(error instanceof Error ? error.message : 'Could not search public channels.');
+        if (active) setErrorText(getUserFacingError(error, { context: 'load', operation: 'search public channels' }));
       });
     }, 220);
     return () => { active = false; clearTimeout(timer); };

@@ -4,13 +4,14 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Avatar from '../../components/Avatar';
 import { useAuth } from '../../lib/auth';
@@ -21,14 +22,33 @@ import { getMyGroups, type GroupSummary } from '../../lib/groups';
 import { getMyChannels, type ChannelSummary } from '../../lib/channels';
 import { useThemedStyles } from "../../lib/theme-styles";
 import { colors } from '../../lib/theme';
+import { getUserFacingError } from '../../lib/user-facing-error';
 
-type MessageCategory = 'Everything' | 'Personal' | 'Groups' | 'Channels';
+type MessageCategory =
+  | 'Everything'
+  | 'Personal'
+  | 'Requests'
+  | 'Archived'
+  | 'Groups'
+  | 'Channels';
+
 type Conversation = {
   userId: string;
   profile: MiniProfile | null;
   last: Message;
   unreadCount: number;
   category: 'Personal';
+  archivedAt: string | null;
+  isMuted: boolean;
+  allowsReadReceipts: boolean;
+};
+
+type MessageRequestItem = {
+  id: string;
+  senderId: string;
+  profile: MiniProfile | null;
+  firstMessage: Message | null;
+  createdAt: string;
 };
 type EverythingItem =
   | { kind: 'personal'; id: string; updatedAt: string; conversation: Conversation }
@@ -63,6 +83,8 @@ const BASIC_MESSAGE_SELECT = 'id, sender_id, receiver_id, body, created_at';
 const CATEGORIES: MessageCategory[] = [
   'Everything',
   'Personal',
+  'Requests',
+  'Archived',
   'Groups',
   'Channels',
 ];
@@ -141,9 +163,17 @@ function MessageRow({
         <View style={lumoStyles.previewRow}>
           {mine ? (
             <Ionicons
-              name={item.last.read_at ? 'checkmark-done' : 'checkmark'}
+              name={
+                item.last.read_at && item.allowsReadReceipts
+                  ? 'checkmark-done'
+                  : 'checkmark'
+              }
               size={15}
-              color={item.last.read_at ? palette.lime : palette.dim}
+              color={
+                item.last.read_at && item.allowsReadReceipts
+                  ? palette.lime
+                  : palette.dim
+              }
               style={lumoStyles.deliveryIcon}
             />
           ) : null}
@@ -162,6 +192,14 @@ function MessageRow({
             {mine && !preview.icon ? 'You: ' : ''}
             {preview.text}
           </Text>
+          {item.isMuted ? (
+            <Ionicons
+              name="notifications-off-outline"
+              size={14}
+              color={palette.dim}
+              style={lumoStyles.deliveryIcon}
+            />
+          ) : null}
           {unread ? (
             <View style={lumoStyles.unreadCount}>
               <Text style={lumoStyles.unreadCountText}>
@@ -184,6 +222,7 @@ export default function Messages() {
   const insets = useSafeAreaInsets();
 
   const [items, setItems] = useState<Conversation[]>([]);
+  const [requests, setRequests] = useState<MessageRequestItem[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [channels, setChannels] = useState<ChannelSummary[]>([]);
   const [communityLoading, setCommunityLoading] = useState(false);
@@ -252,19 +291,61 @@ export default function Messages() {
       }
     }
 
-    const userIds = [...latest.keys()];
+    const [
+      requestResult,
+      conversationPreferenceResult,
+    ] = await Promise.all([
+      (supabase as any)
+        .from('message_requests')
+        .select('id, sender_id, first_message_id, created_at')
+        .eq('receiver_id', me)
+        .eq('status', 'pending')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      (supabase as any)
+        .from('conversation_preferences')
+        .select('other_user_id, is_muted, muted_until, archived_at')
+        .eq('user_id', me),
+    ]);
+
+    if (requestResult.error) throw requestResult.error;
+    if (conversationPreferenceResult.error) throw conversationPreferenceResult.error;
+
+    const pendingRequestRows = requestResult.data ?? [];
+    const pendingSenderIds = new Set<string>(
+      pendingRequestRows.map((request: any) => request.sender_id),
+    );
+    const conversationPreferences = new Map<string, any>(
+      (conversationPreferenceResult.data ?? []).map((preference: any) => [
+        preference.other_user_id,
+        preference,
+      ]),
+    );
+
+    const userIds = [...new Set([
+      ...latest.keys(),
+      ...pendingRequestRows.map((request: any) => request.sender_id),
+    ])];
     let profiles = new Map<string, MiniProfile>();
+    let receiptPreferences = new Map<string, boolean>();
 
     if (userIds.length > 0) {
-      const { data: profileRows, error: profileError } = await supabase
-        .from('profiles')
-        .select('id, username, avatar_url')
-        .in('id', userIds);
+      const [profileResult, receiptResult] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('id, username, avatar_url')
+          .in('id', userIds),
+        (supabase as any)
+          .from('messaging_preferences')
+          .select('user_id, read_receipts_enabled')
+          .in('user_id', userIds),
+      ]);
 
-      if (profileError) throw profileError;
+      if (profileResult.error) throw profileResult.error;
+      if (receiptResult.error) throw receiptResult.error;
 
       profiles = new Map(
-        (profileRows ?? []).map((profile) => [
+        (profileResult.data ?? []).map((profile) => [
           profile.id,
           {
             id: profile.id,
@@ -273,19 +354,46 @@ export default function Messages() {
           } as MiniProfile,
         ]),
       );
+      receiptPreferences = new Map<string, boolean>(
+        (receiptResult.data ?? []).map((preference: any) => [
+          preference.user_id,
+          preference.read_receipts_enabled !== false,
+        ]),
+      );
     }
 
-    const conversations: Conversation[] = [...latest.entries()].map(
-      ([userId, last]) => ({
-        userId,
-        last,
-        profile: profiles.get(userId) ?? null,
-        unreadCount: unreadCounts.get(userId) ?? 0,
-        category: 'Personal',
-      }),
-    );
+    const conversations: Conversation[] = [...latest.entries()]
+      .filter(([userId]) => !pendingSenderIds.has(userId))
+      .map(([userId, last]) => {
+        const preference = conversationPreferences.get(userId);
+        return {
+          userId,
+          last,
+          profile: profiles.get(userId) ?? null,
+          unreadCount: unreadCounts.get(userId) ?? 0,
+          category: 'Personal' as const,
+          archivedAt: preference?.archived_at ?? null,
+          isMuted:
+            Boolean(preference?.is_muted) &&
+            (!preference?.muted_until ||
+              new Date(preference.muted_until).getTime() > Date.now()),
+          allowsReadReceipts: receiptPreferences.get(userId) ?? true,
+        };
+      });
+
+    const requests: MessageRequestItem[] = pendingRequestRows.map((request: any) => ({
+      id: request.id,
+      senderId: request.sender_id,
+      profile: profiles.get(request.sender_id) ?? null,
+      firstMessage:
+        ((data as Message[] | null) ?? []).find(
+          (message) => message.id === request.first_message_id,
+        ) ?? null,
+      createdAt: request.created_at,
+    }));
 
     setItems(conversations);
+    setRequests(requests);
     setLoadError('');
   }, [me]);
 
@@ -301,7 +409,7 @@ export default function Messages() {
     try {
       setGroups(await getMyGroups(me));
     } catch (error) {
-      setCommunityError(error instanceof Error ? error.message : 'Could not load groups.');
+      setCommunityError(getUserFacingError(error, { context: 'load', operation: 'load groups' }));
     } finally {
       setCommunityLoading(false);
     }
@@ -319,7 +427,7 @@ export default function Messages() {
     try {
       setChannels(await getMyChannels(me));
     } catch (error) {
-      setCommunityError(error instanceof Error ? error.message : 'Could not load channels.');
+      setCommunityError(getUserFacingError(error, { context: 'load', operation: 'load channels' }));
     } finally {
       setCommunityLoading(false);
     }
@@ -330,9 +438,7 @@ export default function Messages() {
       await load();
     } catch (error) {
       setLoadError(
-        error instanceof Error
-          ? error.message
-          : 'Could not load messages. Please try again.',
+        getUserFacingError(error, { context: 'load', operation: 'load conversations' }),
       );
     }
   }, [load]);
@@ -348,9 +454,7 @@ export default function Messages() {
         } catch (error) {
           if (active) {
             setLoadError(
-              error instanceof Error
-                ? error.message
-                : 'Could not load messages. Please try again.',
+              getUserFacingError(error, { context: 'load', operation: 'refresh conversations' }),
             );
           }
         } finally {
@@ -392,6 +496,30 @@ export default function Messages() {
             if (active) void refresh();
           },
         )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'message_requests',
+            filter: `receiver_id=eq.${me}`,
+          },
+          () => {
+            if (active) void refresh();
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'conversation_preferences',
+            filter: `user_id=eq.${me}`,
+          },
+          () => {
+            if (active) void refresh();
+          },
+        )
         .subscribe();
 
       return () => {
@@ -411,6 +539,36 @@ export default function Messages() {
     }, [category, loadGroups, loadChannels]),
   );
 
+  const respondToMessageRequest = useCallback(
+    async (request: MessageRequestItem, status: 'accepted' | 'declined') => {
+      if (!me) return;
+
+      try {
+        const { error } = await (supabase as any)
+          .from('message_requests')
+          .update({ status })
+          .eq('id', request.id)
+          .eq('receiver_id', me)
+          .eq('status', 'pending');
+
+        if (error) throw error;
+        await load();
+
+        if (status === 'accepted') {
+          router.push(`/chat/${request.senderId}`);
+        }
+      } catch (error) {
+        setLoadError(
+          getUserFacingError(error, {
+            context: 'save',
+            operation: status === 'accepted' ? 'accept message request' : 'decline message request',
+          }),
+        );
+      }
+    },
+    [load, me, router],
+  );
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
@@ -425,17 +583,41 @@ export default function Messages() {
   }, [category, loadGroups, loadChannels, reload]);
 
   const totalUnread = useMemo(
-    () => items.reduce((sum, conversation) => sum + conversation.unreadCount, 0),
+    () =>
+      items.reduce(
+        (sum, conversation) =>
+          conversation.archivedAt ? sum : sum + conversation.unreadCount,
+        0,
+      ),
     [items],
   );
 
   const categoryItems = useMemo(() => {
-    if (category === 'Groups' || category === 'Channels') return [];
-    if (category === 'Personal') {
-      return items.filter((conversation) => conversation.category === 'Personal');
+    if (
+      category === 'Groups' ||
+      category === 'Channels' ||
+      category === 'Requests'
+    ) return [];
+
+    if (category === 'Archived') {
+      return items.filter((conversation) => Boolean(conversation.archivedAt));
     }
-    return items;
+
+    return items.filter((conversation) => !conversation.archivedAt);
   }, [category, items]);
+
+  const visibleRequests = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return requests;
+    return requests.filter((request) => {
+      const preview = request.firstMessage
+        ? previewOf(request.firstMessage).text
+        : 'Wants to message you';
+      return `${request.profile?.username ?? ''} ${preview}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [query, requests]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -585,35 +767,50 @@ export default function Messages() {
       </View>
 
       <View style={lumoStyles.categoryRow}>
-        {CATEGORIES.map((tab) => {
-          const active = category === tab;
-          return (
-            <Pressable
-              key={tab}
-              onPress={() => {
-                setCategory(tab);
-                setQuery('');
-                setUnreadOnly(false);
-              }}
-              style={lumoStyles.categoryButton}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-            >
-              <Text
-                style={[
-                  lumoStyles.categoryText,
-                  active && lumoStyles.categoryTextActive,
-                ]}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={lumoStyles.categoryScrollContent}
+        >
+          {CATEGORIES.map((tab) => {
+            const active = category === tab;
+            const count = tab === 'Requests'
+              ? requests.length
+              : tab === 'Archived'
+                ? items.filter((item) => Boolean(item.archivedAt)).length
+                : null;
+
+            return (
+              <Pressable
+                key={tab}
+                onPress={() => {
+                  setCategory(tab);
+                  setQuery('');
+                  setUnreadOnly(false);
+                }}
+                style={lumoStyles.categoryButton}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
               >
-                {tab}
-              </Text>
-              {active ? <View style={lumoStyles.categoryIndicator} /> : null}
-            </Pressable>
-          );
-        })}
+                <Text
+                  style={[
+                    lumoStyles.categoryText,
+                    active && lumoStyles.categoryTextActive,
+                  ]}
+                >
+                  {tab}{count ? ` · ${count}` : ''}
+                </Text>
+                {active ? <View style={lumoStyles.categoryIndicator} /> : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
-      <View style={[lumoStyles.listTools, categoryIsCommunity && { display: 'none' }]}>
+      <View style={[
+        lumoStyles.listTools,
+        (categoryIsCommunity || category === 'Requests') && { display: 'none' },
+      ]}>
         <Pressable
           onPress={() => setUnreadOnly((current) => !current)}
           style={[
@@ -758,6 +955,96 @@ export default function Messages() {
                 <Text style={lumoStyles.emptyTitle}>No conversations yet</Text>
                 <Text style={lumoStyles.emptyDescription}>
                   Your personal chats, groups and channels will appear here.
+                </Text>
+              </View>
+            )
+          }
+        />
+      ) : category === 'Requests' ? (
+        <FlatList
+          data={visibleRequests}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={[
+            lumoStyles.listContent,
+            { paddingBottom: Math.max(insets.bottom, 14) + 76 },
+            visibleRequests.length === 0 && lumoStyles.listContentEmpty,
+          ]}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={palette.lime}
+              colors={[palette.lime]}
+            />
+          }
+          renderItem={({ item }) => (
+            <View style={lumoStyles.requestCard}>
+              <View style={lumoStyles.requestHeading}>
+                <Avatar
+                  uri={item.profile?.avatar_url}
+                  name={item.profile?.username ?? 'User'}
+                  size={42}
+                />
+                <View style={lumoStyles.requestIdentity}>
+                  <Text style={lumoStyles.requestName} numberOfLines={1}>
+                    {item.profile?.username ?? 'LUMO user'}
+                  </Text>
+                  <Text style={lumoStyles.requestTime}>
+                    {safeTimeAgo(item.createdAt)}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => router.push(`/chat/${item.senderId}`)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Preview message request"
+                >
+                  <Ionicons name="chevron-forward" size={18} color={palette.dim} />
+                </Pressable>
+              </View>
+              <Text style={lumoStyles.requestMessage} numberOfLines={3}>
+                {item.firstMessage?.body?.trim() ||
+                  (item.firstMessage?.message_type === 'image'
+                    ? 'Sent a photo'
+                    : item.firstMessage?.message_type === 'video'
+                      ? 'Sent a video'
+                      : item.firstMessage?.message_type === 'audio'
+                        ? 'Sent a voice message'
+                        : 'Wants to start a conversation')}
+              </Text>
+              <View style={lumoStyles.requestActions}>
+                <Pressable
+                  onPress={() => void respondToMessageRequest(item, 'declined')}
+                  style={lumoStyles.requestDecline}
+                  accessibilityRole="button"
+                >
+                  <Text style={lumoStyles.requestDeclineText}>Decline</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void respondToMessageRequest(item, 'accepted')}
+                  style={lumoStyles.requestAccept}
+                  accessibilityRole="button"
+                >
+                  <Text style={lumoStyles.requestAcceptText}>Accept</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+          ItemSeparatorComponent={() => <View style={lumoStyles.separator} />}
+          ListEmptyComponent={
+            loading ? (
+              <View style={lumoStyles.loadingState}>
+                <ActivityIndicator color={palette.lime} size="small" />
+              </View>
+            ) : (
+              <View style={lumoStyles.emptyState}>
+                <Ionicons name="mail-open-outline" size={26} color={palette.dim} />
+                <Text style={lumoStyles.emptyTitle}>
+                  {query.trim() ? 'No matching requests' : 'No message requests'}
+                </Text>
+                <Text style={lumoStyles.emptyDescription}>
+                  Messages from people who cannot start a chat directly will appear here.
                 </Text>
               </View>
             )
@@ -952,6 +1239,18 @@ export default function Messages() {
                   Try another name or message.
                 </Text>
               </View>
+            ) : category === 'Archived' ? (
+              <View style={lumoStyles.emptyState}>
+                <Ionicons
+                  name="archive-outline"
+                  size={25}
+                  color={palette.dim}
+                />
+                <Text style={lumoStyles.emptyTitle}>No archived chats</Text>
+                <Text style={lumoStyles.emptyDescription}>
+                  Chats you archive will be kept here, away from your main inbox.
+                </Text>
+              </View>
             ) : unreadOnly ? (
               <View style={lumoStyles.emptyState}>
                 <Ionicons
@@ -1073,6 +1372,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     paddingVertical: 0,
   },
+  categoryScrollContent: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+    paddingHorizontal: 3,
+  },
   categoryRow: {
     height: 43,
     flexDirection: 'row',
@@ -1083,8 +1388,8 @@ const styles = StyleSheet.create({
     borderBottomColor: palette.line,
   },
   categoryButton: {
-    minWidth: 0,
-    flex: 1,
+    minWidth: 72,
+    paddingHorizontal: 8,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -1178,6 +1483,70 @@ const styles = StyleSheet.create({
     color: palette.lime,
     fontSize: 11,
     fontWeight: '700',
+  },
+  requestCard: {
+    paddingVertical: 14,
+    paddingHorizontal: 3,
+    gap: 12,
+  },
+  requestHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+  },
+  requestIdentity: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  requestName: {
+    color: palette.ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  requestTime: {
+    color: palette.dim,
+    fontSize: 10,
+  },
+  requestMessage: {
+    color: palette.muted,
+    fontSize: 12,
+    lineHeight: 17,
+    paddingLeft: 53,
+  },
+  requestActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 9,
+    paddingLeft: 53,
+  },
+  requestDecline: {
+    minWidth: 88,
+    height: 35,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: palette.line,
+    backgroundColor: palette.surface,
+  },
+  requestDeclineText: {
+    color: palette.muted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  requestAccept: {
+    minWidth: 88,
+    height: 35,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: palette.lime,
+  },
+  requestAcceptText: {
+    color: palette.canvas,
+    fontSize: 11,
+    fontWeight: '800',
   },
   listContent: {
     paddingHorizontal: 18,

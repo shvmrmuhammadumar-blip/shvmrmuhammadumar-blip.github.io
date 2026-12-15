@@ -67,6 +67,7 @@ export type Post = {
   user_id: ID;
   caption?: string | null;
   body?: string | null;
+  is_sensitive?: boolean;
 
   image_url?: string | null;
   video_url?: string | null;

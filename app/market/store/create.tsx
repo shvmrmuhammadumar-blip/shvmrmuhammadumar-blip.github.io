@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import { Image } from "expo-image";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
+import { getImagePickerQuality } from "../../../lib/media-settings";
 import {
   ActivityIndicator,
   Alert,
@@ -53,7 +54,7 @@ export default function CreateStoreScreen() {
         mediaTypes: ["images"],
         allowsEditing: true,
         aspect: type === "avatar" ? [1, 1] : [16, 6],
-        quality: 0.88,
+        quality: await getImagePickerQuality(0.88),
       });
 
       if (result.canceled || !result.assets?.[0]) return;

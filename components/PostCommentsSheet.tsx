@@ -16,13 +16,15 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
-import { Ionicons } from "@expo/vector-icons";
+import { getImagePickerQuality } from "../lib/media-settings";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSegments } from "expo-router";
 import { getAppContentWidth } from "../lib/responsive";
 import Avatar from "./Avatar";
 import { supabase } from "../lib/supabase";
 import { Alert } from "../lib/alert";
+import { getUserFacingError } from "../lib/user-facing-error";
 import { colors } from "../lib/theme";
 import { useThemedStyles, resolveThemeColor } from "../lib/theme-styles";
 
@@ -64,14 +66,7 @@ type NewComment = {
 const db = supabase as any;
 
 function commentErrorMessage(error: unknown, fallback: string) {
-  if (error && typeof error === "object") {
-    const value = error as Record<string, unknown>;
-    const parts = [value.message, value.details, value.hint, value.code]
-      .filter((part): part is string => typeof part === "string" && !!part.trim());
-    if (parts.length) return parts.join(" · ");
-  }
-  if (error instanceof Error) return error.message;
-  return fallback;
+  return getUserFacingError(error, { context: 'generic', fallback, operation: 'comments' });
 }
 const REACTIONS = ["❤️", "😂", "🔥", "🙌", "👏", "😍"] as const;
 
@@ -290,7 +285,7 @@ export default function PostCommentsSheet({
         await insertComment({ body, comment_type: "text" });
       }
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : "Could not post comment.");
+      setErrorText(getUserFacingError(error, { context: 'send', operation: 'post comment' }));
     } finally {
       setSending(false);
     }
@@ -307,7 +302,7 @@ export default function PostCommentsSheet({
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
         allowsEditing: false,
-        quality: 0.85,
+        quality: await getImagePickerQuality(0.85),
         selectionLimit: 1,
       });
       if (!result.canceled && result.assets[0]) {
@@ -315,7 +310,7 @@ export default function PostCommentsSheet({
         setErrorText("");
       }
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : "Could not open photos.");
+      setErrorText(getUserFacingError(error, { context: 'permission', fallback: 'Could not open photos. Check your photo library permission.', operation: 'open photo library' }));
     }
   };
 
@@ -355,7 +350,7 @@ export default function PostCommentsSheet({
       if (uploadedPath) {
         await db.storage.from("images").remove([uploadedPath]);
       }
-      setErrorText(error instanceof Error ? error.message : "Could not send image.");
+      setErrorText(getUserFacingError(error, { context: 'upload', operation: 'upload comment image' }));
     } finally {
       setSending(false);
     }
@@ -387,7 +382,7 @@ export default function PostCommentsSheet({
       setReactionPickerFor(null);
       await loadComments();
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : "Could not update reaction.");
+      setErrorText(getUserFacingError(error, { context: 'save', operation: 'update comment reaction' }));
     }
   };
 
@@ -420,7 +415,7 @@ export default function PostCommentsSheet({
       setReportDetails("");
       Alert.alert("Report submitted", "The comment has been sent for review.");
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : "Could not submit report.");
+      setErrorText(getUserFacingError(error, { context: 'send', operation: 'submit report' }));
     } finally {
       setReporting(false);
     }
@@ -469,7 +464,7 @@ export default function PostCommentsSheet({
       }
     } catch (error) {
       setCommentToDelete(null);
-      setErrorText(error instanceof Error ? error.message : "Could not delete comment.");
+      setErrorText(getUserFacingError(error, { context: 'delete', operation: 'delete comment' }));
     } finally {
       setDeletingCommentId(null);
     }
@@ -800,7 +795,7 @@ const styles = StyleSheet.create({
   commentBubble: { alignSelf: "flex-start", maxWidth: "100%", backgroundColor: "#181D16", borderRadius: 15, borderTopLeftRadius: 5, paddingHorizontal: 12, paddingVertical: 9 },
   username: { color: "#B9C7D6", fontSize: 11, fontWeight: "800", marginBottom: 4 },
   commentBody: { color: "#F0F2EA", fontSize: 13, lineHeight: 19 },
-  commentImage: { width: 190, height: 150, borderRadius: 11, backgroundColor: "#090B08" },
+  commentImage: { width: 190, maxWidth: "100%", height: 150, borderRadius: 11, backgroundColor: "#090B08" },
   commentSticker: { color: "#FFFFFF", fontSize: 42, lineHeight: 52 },
   commentMeta: { flexDirection: "row", alignItems: "center", gap: 13, paddingHorizontal: 3, paddingTop: 6 },
   time: { color: "#7F8977", fontSize: 10 },

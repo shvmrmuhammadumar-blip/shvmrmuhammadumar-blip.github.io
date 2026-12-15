@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { getUserFacingError } from './user-facing-error';
 
 const db = supabase as any;
 
@@ -66,7 +67,7 @@ export type LiveMessage = {
 };
 
 function errorMessage(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
+  return getUserFacingError(error, { context: 'generic', fallback, operation: 'LUMO LIVE' });
 }
 
 export async function listLiveSessions(category?: LiveCategory | 'all') {

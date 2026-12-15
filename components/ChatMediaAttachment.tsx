@@ -1,6 +1,6 @@
 import React from "react";
 import { Image } from "expo-image";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { VideoView, useVideoPlayer } from "expo-video";
 import {
   Pressable,

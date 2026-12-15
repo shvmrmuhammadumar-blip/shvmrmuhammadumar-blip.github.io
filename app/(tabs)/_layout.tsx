@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Image } from 'expo-image';
 import { Tabs, usePathname, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   ActivityIndicator,
   type ColorValue,
@@ -17,12 +17,15 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { colors } from '../../lib/theme';
-import { getAppSidebarWidth } from '../../lib/responsive';
 import { usePreferences } from '../../lib/preferences';
 import { t } from '../../lib/localization';
+import { getUserFacingError } from '../../lib/user-facing-error';
 import { useAuth } from '../../lib/auth';
 import { supabase } from '../../lib/supabase';
 import Avatar from '../../components/Avatar';
+import NotificationToast from '../../components/NotificationToast';
+import { setAppBadgeCount } from '../../lib/push-notifications';
+import { getAppSidebarWidth } from '../../lib/responsive';
 import { useThemedStyles, resolveThemeColor } from "../../lib/theme-styles";
 
 
@@ -60,6 +63,30 @@ const notificationIcons: Record<ActivityNotification['type'], IconName> = {
   message: 'mail',
   story: 'images',
 };
+
+const NOTIFICATION_SELECT = `
+  id,
+  user_id,
+  actor_id,
+  type,
+  post_id,
+  comment_id,
+  is_read,
+  created_at,
+  actor:profiles!notifications_actor_id_fkey (
+    id,
+    username,
+    avatar_url
+  ),
+  post:posts!notifications_post_id_fkey (
+    id,
+    image_url
+  ),
+  comment:comments!notifications_comment_id_fkey (
+    id,
+    body
+  )
+`;
 
 function icon(active: IconName, inactive: IconName) {
   return ({ focused, color }: { focused: boolean; color: ColorValue | null }) => (
@@ -105,6 +132,7 @@ function HomeHeaderTitle({ showWord }: { showWord: boolean }) {
   const lumoStyles = useThemedStyles(styles);
   const router = useRouter();
   const { session } = useAuth();
+  const { width: headerWidth } = useWindowDimensions();
   const me = session?.user?.id ?? '';
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<HeaderProfile[]>([]);
@@ -136,7 +164,7 @@ function HomeHeaderTitle({ showWord }: { showWord: boolean }) {
       } catch (searchError) {
         if (active) {
           setResults([]);
-          setError(searchError instanceof Error ? searchError.message : 'Search failed.');
+          setError(getUserFacingError(searchError, { context: 'load', operation: 'search profiles' }));
         }
       } finally {
         if (active) setLoading(false);
@@ -152,7 +180,7 @@ function HomeHeaderTitle({ showWord }: { showWord: boolean }) {
   return (
     <View style={lumoStyles.homeHeaderTitle}>
       <BrandTitle showWord={showWord} />
-      <View style={lumoStyles.headerProfileSearch}>
+      <View style={[lumoStyles.headerProfileSearch, headerWidth < 280 && { display: 'none' }]}>
         <Ionicons name="search-outline" size={18} color={colors.muted} />
         <TextInput
           style={lumoStyles.headerProfileSearchInput}
@@ -256,26 +284,73 @@ function getDateGroup(iso: string): DateGroup {
   return 'EARLIER';
 }
 
-function getNotificationAction(item: ActivityNotification) {
+function getNotificationAction(
+  item: ActivityNotification,
+  locale: 'uz' | 'en' | 'ru' = 'en',
+) {
+  const copy = {
+    like: {
+      uz: ' postingizni yoqtirdi',
+      en: ' liked your photo',
+      ru: ' оценил(а) вашу публикацию',
+    },
+    comment: {
+      uz: ' postingizga izoh qoldirdi',
+      en: ' commented on your photo',
+      ru: ' прокомментировал(а) вашу публикацию',
+    },
+    follow: {
+      uz: ' sizga obuna bo‘ldi',
+      en: ' started following you',
+      ru: ' подписался(ась) на вас',
+    },
+    mention: {
+      uz: ' sizni eslatdi',
+      en: ' mentioned you',
+      ru: ' упомянул(а) вас',
+    },
+    message: {
+      uz: ' sizga xabar yubordi',
+      en: ' sent you a message',
+      ru: ' отправил(а) вам сообщение',
+    },
+    story: {
+      uz: ' hikoyangizga munosabat bildirdi',
+      en: ' reacted to your story',
+      ru: ' отреагировал(а) на вашу историю',
+    },
+    fallback: {
+      uz: ' siz bilan aloqaga chiqdi',
+      en: ' interacted with you',
+      ru: ' взаимодействовал(а) с вами',
+    },
+  };
+
   switch (item.type) {
     case 'like':
-      return ' liked your photo';
+      return copy.like[locale];
     case 'comment': {
       const body = item.comment?.body?.trim();
-      if (!body) return ' commented on your photo';
+      if (!body) return copy.comment[locale];
       const preview = body.length > 65 ? `${body.slice(0, 65)}...` : body;
-      return ` commented: “${preview}”`;
+      const prefix =
+        locale === 'uz'
+          ? ' izoh qoldirdi:'
+          : locale === 'ru'
+            ? ' прокомментировал(а):'
+            : ' commented:';
+      return `${prefix} “${preview}”`;
     }
     case 'follow':
-      return ' started following you';
+      return copy.follow[locale];
     case 'mention':
-      return ' mentioned you';
+      return copy.mention[locale];
     case 'message':
-      return ' sent you a message';
+      return copy.message[locale];
     case 'story':
-      return ' reacted to your story';
+      return copy.story[locale];
     default:
-      return ' interacted with you';
+      return copy.fallback[locale];
   }
 }
 
@@ -306,6 +381,7 @@ export default function TabsLayout() {
   const sidebarWidth = getAppSidebarWidth(windowWidth, true);
   const showSidebarLabels = windowWidth >= 1170;
   const isCompactPhone = windowWidth < 380;
+  const isUltraCompact = windowWidth < 280;
   const notifSheetMaxHeight = Math.min(
     windowHeight * (isDesktop ? 0.84 : 0.9),
     isDesktop ? 760 : 760,
@@ -323,6 +399,8 @@ export default function TabsLayout() {
   const [notificationsVisible, setNotificationsVisible] = useState(false);
   const [modulesVisible, setModulesVisible] = useState(false);
   const [notifications, setNotifications] = useState<ActivityNotification[]>([]);
+  const [liveNotification, setLiveNotification] = useState<ActivityNotification | null>(null);
+  const seenNotificationIds = useRef<Set<string>>(new Set());
   const [notificationsLoading, setNotificationsLoading] = useState(true);
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [activeNotificationFilter, setActiveNotificationFilter] =
@@ -334,55 +412,117 @@ export default function TabsLayout() {
 
     setNotificationsLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('notifications')
-        .select(`
-          id,
-          user_id,
-          actor_id,
-          type,
-          post_id,
-          comment_id,
-          is_read,
-          created_at,
-          actor:profiles!notifications_actor_id_fkey (
-            id,
-            username,
-            avatar_url
-          ),
-          post:posts!notifications_post_id_fkey (
-            id,
-            image_url
-          ),
-          comment:comments!notifications_comment_id_fkey (
-            id,
-            body
-          )
-        `)
-        .eq('user_id', me)
-        .order('created_at', { ascending: false })
-        .limit(50);
+      const [{ data, error }, preferenceResult] = await Promise.all([
+        supabase
+          .from('notifications')
+          .select(NOTIFICATION_SELECT)
+          .eq('user_id', me)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        (supabase as any)
+          .from('notification_preferences')
+          .select('likes_enabled, comments_enabled, follows_enabled')
+          .eq('user_id', me)
+          .maybeSingle(),
+      ]);
 
       if (error) throw error;
+      if (preferenceResult.error) {
+        console.warn('[LUMO notifications] Could not load activity preferences.', preferenceResult.error);
+      }
 
+      const preferences = preferenceResult.data ?? {};
       const rows = (data ?? []) as unknown as ActivityNotification[];
-      setNotifications(rows);
-      setUnreadNotifications(rows.filter((item) => !item.is_read).length);
+      rows.forEach((item) => seenNotificationIds.current.add(item.id));
+
+      const visibleRows = rows.filter((item) => {
+        const preferenceKey =
+          item.type === 'like'
+            ? 'likes_enabled'
+            : item.type === 'comment'
+              ? 'comments_enabled'
+              : item.type === 'follow'
+                ? 'follows_enabled'
+                : null;
+        return !preferenceKey || preferences[preferenceKey] !== false;
+      });
+
+      setNotifications(visibleRows);
+      setUnreadNotifications(visibleRows.filter((item) => !item.is_read).length);
       setNotificationsError(null);
     } catch (error) {
       setNotificationsError(
-        error instanceof Error ? error.message : 'Could not load notifications.',
+        getUserFacingError(error, { context: 'load', operation: 'load notifications' }),
       );
     } finally {
       setNotificationsLoading(false);
     }
   }, [me]);
 
+  const handleIncomingNotification = useCallback(
+    async (newRecord: { id?: unknown }) => {
+      const notificationId = newRecord?.id;
+      if (
+        !me ||
+        typeof notificationId !== 'string' ||
+        seenNotificationIds.current.has(notificationId)
+      ) {
+        return;
+      }
+
+      seenNotificationIds.current.add(notificationId);
+
+      try {
+        const { data, error } = await supabase
+          .from('notifications')
+          .select(NOTIFICATION_SELECT)
+          .eq('id', notificationId)
+          .eq('user_id', me)
+          .maybeSingle();
+
+        if (error) throw error;
+        if (!data) {
+          void loadNotifications();
+          return;
+        }
+
+        const { data: preferences } = await (supabase as any)
+          .from('notification_preferences')
+          .select('in_app_alerts_enabled, likes_enabled, comments_enabled, follows_enabled')
+          .eq('user_id', me)
+          .maybeSingle();
+
+        const item = data as unknown as ActivityNotification;
+        const preferenceKey =
+          item.type === 'like'
+            ? 'likes_enabled'
+            : item.type === 'comment'
+              ? 'comments_enabled'
+              : item.type === 'follow'
+                ? 'follows_enabled'
+                : null;
+        const categoryEnabled = !preferenceKey || preferences?.[preferenceKey] !== false;
+
+        if (preferences?.in_app_alerts_enabled !== false && categoryEnabled) {
+          setLiveNotification(item);
+        }
+        void loadNotifications();
+      } catch (error) {
+        seenNotificationIds.current.delete(notificationId);
+        console.warn('[LUMO notifications] Could not load the incoming activity item.', error);
+        void loadNotifications();
+      }
+    },
+    [me, loadNotifications],
+  );
+
   useEffect(() => {
     if (!me) {
       setUnreadMessages(0);
       setUnreadNotifications(0);
       setNotifications([]);
+      setLiveNotification(null);
+      seenNotificationIds.current.clear();
       setNotificationsLoading(false);
       return;
     }
@@ -419,7 +559,24 @@ export default function TabsLayout() {
           table: 'notifications',
           filter: `user_id=eq.${me}`,
         },
+        (payload) => {
+          if (payload.eventType === 'INSERT') {
+            void handleIncomingNotification(payload.new as { id?: unknown });
+          } else {
+            void loadNotifications();
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notification_preferences',
+          filter: `user_id=eq.${me}`,
+        },
         () => {
+          setLiveNotification(null);
           void loadNotifications();
         },
       )
@@ -430,9 +587,20 @@ export default function TabsLayout() {
       clearInterval(interval);
       void supabase.removeChannel(channel);
     };
-  }, [me, loadNotifications]);
+  }, [me, loadNotifications, handleIncomingNotification]);
+
+  useEffect(() => {
+    if (!liveNotification) return;
+    const timer = setTimeout(() => setLiveNotification(null), 5600);
+    return () => clearTimeout(timer);
+  }, [liveNotification]);
+
+  useEffect(() => {
+    void setAppBadgeCount(unreadMessages + unreadNotifications);
+  }, [unreadMessages, unreadNotifications]);
 
   const openNotifications = () => {
+    setLiveNotification(null);
     setNotificationsVisible(true);
     setNotificationsError(null);
     if (me && notifications.length === 0) void loadNotifications();
@@ -459,7 +627,7 @@ export default function TabsLayout() {
       setUnreadNotifications(0);
     } catch (error) {
       setNotificationsError(
-        error instanceof Error ? error.message : 'Could not update notifications.',
+        getUserFacingError(error, { context: 'save', operation: 'update notifications' }),
       );
     } finally {
       setMarkingAllRead(false);
@@ -485,7 +653,7 @@ export default function TabsLayout() {
       .eq('user_id', me)
       .then(({ error }) => {
         if (error) {
-          setNotificationsError(error.message);
+          setNotificationsError(getUserFacingError(error, { context: 'save', operation: 'mark notification read' }));
           void loadNotifications();
         }
       });
@@ -494,6 +662,11 @@ export default function TabsLayout() {
   const openNotification = (item: ActivityNotification) => {
     markNotificationRead(item);
     setNotificationsVisible(false);
+
+    if (item.type === 'message') {
+      router.push('/(tabs)/messages');
+      return;
+    }
 
     if (item.post_id) {
       router.push(`/post/${item.post_id}`);
@@ -602,7 +775,7 @@ export default function TabsLayout() {
               },
             ]}
           >
-            <Pressable style={lumoStyles.sidebarBrand} onPress={() => navigateTo('/')} accessibilityRole="button" accessibilityLabel="Lumo home">
+          <Pressable style={lumoStyles.sidebarBrand} onPress={() => navigateTo('/')} accessibilityRole="button" accessibilityLabel="Lumo home">
               <Image source={require('../../assets/lumo-mark.png')} style={lumoStyles.sidebarMark} contentFit="contain" />
               {showSidebarLabels ? <Text style={lumoStyles.sidebarBrandText}>Lumo</Text> : null}
             </Pressable>
@@ -681,7 +854,7 @@ export default function TabsLayout() {
             title: 'Lumo',
             headerTitle: () => <HomeHeaderTitle showWord={isTablet} />,
             headerTitleAlign: 'left',
-            headerTitleContainerStyle: { flex: 1, minWidth: 0, marginRight: 4 },
+            headerTitleContainerStyle: { flex: 1, minWidth: 0, marginRight: isUltraCompact ? 1 : 4 },
             headerRightContainerStyle: { paddingRight: 10, paddingLeft: 4 },
             headerRight: () => (
               <View style={[lumoStyles.headerRight, isCompactPhone && lumoStyles.headerRightCompact]}>
@@ -930,7 +1103,7 @@ export default function TabsLayout() {
                               key={item.id}
                               onPress={() => openNotification(item)}
                               accessibilityRole="button"
-                              accessibilityLabel={`${actorName}${getNotificationAction(item)}, ${getRelativeTime(item.created_at)}`}
+                              accessibilityLabel={`${actorName}${getNotificationAction(item, locale)}, ${getRelativeTime(item.created_at)}`}
                               style={({ pressed }) => [
                                 lumoStyles.notifRow,
                                 pressed && lumoStyles.notifRowPressed,
@@ -965,7 +1138,7 @@ export default function TabsLayout() {
                                       !item.is_read && lumoStyles.notifActionUnread,
                                     ]}
                                   >
-                                    {getNotificationAction(item)}
+                                    {getNotificationAction(item, locale)}
                                   </Text>
                                 </Text>
 
@@ -1004,6 +1177,21 @@ export default function TabsLayout() {
           </View>
         </View>
       </Modal>
+
+      <NotificationToast
+        locale={locale}
+        visible={!!liveNotification}
+        actorName={liveNotification?.actor?.username ?? 'Someone'}
+        actorAvatar={liveNotification?.actor?.avatar_url}
+        action={liveNotification ? getNotificationAction(liveNotification, locale).trim() : ''}
+        onPress={() => {
+          if (!liveNotification) return;
+          const item = liveNotification;
+          setLiveNotification(null);
+          openNotification(item);
+        }}
+        onDismiss={() => setLiveNotification(null)}
+      />
     </>
   );
 }

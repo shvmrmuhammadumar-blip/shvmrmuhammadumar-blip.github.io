@@ -1,13 +1,15 @@
 import React from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { useAudioPlayer, useAudioPlayerStatus, setAudioModeAsync } from "expo-audio";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { colors } from "../lib/theme";
+import { getUserFacingError } from '../lib/user-facing-error';
 
 type Props = {
   uri?: string | null;
   mine?: boolean;
   onDownload?: () => void;
+  onLoad?: () => Promise<string | null>;
 };
 
 const WAVEFORM = [5, 10, 7, 15, 9, 18, 11, 7, 14, 19, 8, 13, 6, 17, 10, 7, 15, 11, 5, 13, 8, 16, 9, 6];
@@ -18,8 +20,15 @@ function formatDuration(seconds: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-export default function VoiceMessageBubble({ uri, mine = false, onDownload }: Props) {
-  const player = useAudioPlayer(uri || null, {
+export default function VoiceMessageBubble({
+  uri,
+  mine = false,
+  onDownload,
+  onLoad,
+}: Props) {
+  const [loadedUri, setLoadedUri] = React.useState<string | null>(null);
+  const sourceUri = uri || loadedUri;
+  const player = useAudioPlayer(sourceUri || null, {
     updateInterval: 250,
     downloadFirst: true,
   });
@@ -32,7 +41,12 @@ export default function VoiceMessageBubble({ uri, mine = false, onDownload }: Pr
   const muted = mine ? "rgba(9,12,18,0.62)" : colors.muted;
 
   const togglePlayback = async () => {
-    if (!uri) return;
+    if (!sourceUri) {
+      if (!onLoad) return;
+      const nextUri = await onLoad();
+      if (nextUri) setLoadedUri(nextUri);
+      return;
+    }
 
     try {
       await setAudioModeAsync({
@@ -59,7 +73,7 @@ export default function VoiceMessageBubble({ uri, mine = false, onDownload }: Pr
     } catch (error) {
       Alert.alert(
         "Audio playback failed",
-        error instanceof Error ? error.message : "Lumo could not play this voice message.",
+        getUserFacingError(error, { context: 'load', fallback: 'LUMO could not play this voice message.', operation: 'play voice message' }),
       );
     }
   };
@@ -68,9 +82,15 @@ export default function VoiceMessageBubble({ uri, mine = false, onDownload }: Pr
     <View style={[styles.card, { backgroundColor: mine ? colors.lime : colors.surfaceRaised, borderColor: mine ? colors.lime : colors.border }]}>
       <Pressable
         onPress={() => void togglePlayback()}
-        disabled={!uri}
+        disabled={!sourceUri && !onLoad}
         accessibilityRole="button"
-        accessibilityLabel={status.playing ? "Pause voice message" : "Play voice message"}
+        accessibilityLabel={
+          !sourceUri
+            ? "Load voice message"
+            : status.playing
+              ? "Pause voice message"
+              : "Play voice message"
+        }
         style={({ pressed }) => [styles.playButton, { backgroundColor: mine ? "rgba(9,12,18,0.12)" : colors.surface }, pressed && styles.pressed]}
       >
         <Ionicons name={status.playing ? "pause" : "play"} size={20} color={accent} />
@@ -94,7 +114,13 @@ export default function VoiceMessageBubble({ uri, mine = false, onDownload }: Pr
         </View>
         <View style={styles.meta}>
           <Text style={[styles.label, { color: primary }]}>
-            {status.error ? "Audio unavailable" : status.isLoaded ? "Voice message" : "Loading audio…"}
+            {status.error
+              ? "Audio unavailable"
+              : !sourceUri
+                ? "Tap to load voice message"
+                : status.isLoaded
+                  ? "Voice message"
+                  : "Loading audio…"}
           </Text>
           <Text style={[styles.duration, { color: muted }]}>
             {formatDuration(currentTime > 0 ? currentTime : duration)}

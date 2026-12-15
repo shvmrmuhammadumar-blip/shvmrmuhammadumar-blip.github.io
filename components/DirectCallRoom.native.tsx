@@ -7,7 +7,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   AudioSession,
   AndroidAudioTypePresets,
@@ -21,6 +21,7 @@ import { Track } from "livekit-client";
 import type { TrackReferenceOrPlaceholder } from "@livekit/react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Avatar from "./Avatar";
+import { getUserFacingError } from "../lib/user-facing-error";
 
 type Props = {
   url: string;
@@ -182,7 +183,7 @@ export default function DirectCallRoomNative(props: Props) {
         await AudioSession.startAudioSession();
         await AudioSession.setDefaultRemoteAudioTrackVolume(1);
       } catch (error) {
-        if (active) setConnectionError(error instanceof Error ? error.message : "Audio could not be initialized.");
+        if (active) setConnectionError(getUserFacingError(error, { context: 'generic', fallback: 'Call audio could not be initialized.', operation: 'initialize call audio' }));
       } finally {
         if (active) setReady(true);
       }
@@ -226,7 +227,7 @@ export default function DirectCallRoomNative(props: Props) {
         video={props.callType === "video"}
         options={{ adaptiveStream: { pixelDensity: "screen" }, dynacast: true }}
         onConnected={props.onConnected}
-        onError={(error) => setConnectionError(error.message)}
+        onError={(error) => setConnectionError(getUserFacingError(error, { context: 'generic', fallback: 'The call connection was interrupted. Check your internet and try again.', operation: 'call connection' }))}
       >
         <NativeCallStage
           callType={props.callType}

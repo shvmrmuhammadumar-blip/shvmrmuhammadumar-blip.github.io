@@ -54,3 +54,19 @@ test("native and web call screens connect to LiveKit and control devices", () =>
   assert.match(web, /setMicrophoneEnabled/);
   assert.match(web, /setCameraEnabled/);
 });
+
+test("LiveKit UI is code-split and loads only after a call is accepted", () => {
+  const provider = read("lib/direct-calls.tsx");
+  assert.ok(provider.includes('React.lazy(() => import("../components/DirectCallRoom"))'));
+  assert.ok(provider.includes("<React.Suspense"));
+  assert.doesNotMatch(provider, /import DirectCallRoom from/);
+});
+
+test("web shell does not load native background location services", () => {
+  const layout = read("app/_layout.tsx");
+  const webTask = read("lib/location-sharing-task.web.ts");
+  const nativeTask = read("lib/location-sharing-task.native.ts");
+  assert.ok(layout.includes("location-sharing-task"));
+  assert.ok(!webTask.includes("expo-location") && !webTask.includes("expo-task-manager"));
+  assert.ok(nativeTask.includes("TaskManager.defineTask"));
+});

@@ -1,5 +1,5 @@
 LUMO — Project README & Handoff Guide
-Loyiha holati: mavjud ilova ustida ishlash davom etmoqda. Hozirgi bosqichda chat/Connect funksiyalarini to‘ldirish va loyihani keyingi dizayn bosqichiga tayyorlash rejalashtirilgan. Yangi dizayn rasmlari yuborilib, foydalanuvchi ishni boshlashni aniq so‘raganidan keyingina katta dizayn/implementatsiya ishlari boshlanadi.
+Loyiha holati (2026-12-05): LUMO — Expo Router, React Native va Supabase asosidagi faol ishlab chiqilayotgan ijtimoiy ilova. Ushbu hujjatdagi eski sanali bo‘limlar tarixiy qaydlar; joriy versiya va backend holati quyidagi eng yangi tekshiruv bilan belgilanadi.
 
 1. Loyiha haqida
    Lumo — chat, kontent, video, hamjamiyat va boshqa ijtimoiy imkoniyatlarni yagona ilovada birlashtirishni ko‘zlagan social ecosystem.
@@ -7,11 +7,11 @@ Loyiha holati: mavjud ilova ustida ishlash davom etmoqda. Hozirgi bosqichda chat
 Maqsad — shunchaki chiroyli maket yaratish emas, balki mavjud loyihaga mos, ishlaydigan, responsive va izchil mahsulot interfeysini ishlab chiqish. 2. Texnologiyalar
 Loyihada hozirgacha ishlatilgani ma’lum bo‘lgan texnologiyalar:
 
-- Expo (loyihada Expo SDK 54 ishlatilgani qayd etilgan; aniq versiyani package.json va lockfile’dan tekshirish kerak)
-- React Native
-- Expo Router
-- TypeScript
-- Supabase — autentifikatsiya, ma’lumotlar bazasi va storage
+- Expo SDK 58 (`expo` `^58.0.26`)
+- React 19.3.0 va React Native 0.88.1
+- Expo Router `~58.0.32`
+- TypeScript `~6.0.3`
+- Supabase JS `^2.45.0` — autentifikatsiya, ma’lumotlar bazasi va Storage
   Texnologiyalar va versiyalar bo‘yicha package.json, lockfile, app.json va mavjud source code asosiy haqiqat manbai hisoblanadi. README’dagi ma’lumot sababli dependency yoki konfiguratsiyalarni yangilamang.
 
 3. Asosiy mahsulot bo‘limlari
@@ -171,9 +171,18 @@ This source package keeps the existing Expo Router + React Native + Supabase arc
 - Video discovery from existing video posts, Spaces from existing groups/channels, and Search across people/posts/videos/public groups/public channels.
 - Studio displays only real post, follower and like totals. It does not invent views, reach, watch time or earnings.
 
-### Modules awaiting backend services
+### Current backend state — verified 2026-12-05
 
-Market, Map, Events, Mini Apps, Live and Wallet currently show explicit not-connected states. The connected Supabase schema inspected for this build does not contain commerce, location sharing, events, mini-app registry, live-stream, wallet/ledger or creator-analytics tables, and no Edge Functions were found. No fake purchases, money transfers, live sessions or location sharing are simulated.
+The connected Supabase project is active. The live public schema contains 93 tables and all 93 have Row Level Security enabled. Backend foundations are present for:
+
+- Market: stores, listings, listing media, favorites, reports and LUMO Originals products, variants, media and orders.
+- Map: opt-in `user_locations` sharing with RLS-scoped visibility.
+- Events: events, blocks, RSVP and personal-selection tables.
+- Live: sessions, participants, guest invites/requests, moderation records and LiveKit Edge Functions.
+- Wallet: LUMO coin wallets, transactions, gifts, transfers, purchase orders and secret codes.
+- Studio: creator settings, plans, content events and user activity records.
+
+These schemas confirm backend support, not that every user flow is fully production-ready. Mini Apps still has no verified registry/runtime backend. Test each module's real UI flow and provider integration before treating it as fully released.
 
 ### Setup
 

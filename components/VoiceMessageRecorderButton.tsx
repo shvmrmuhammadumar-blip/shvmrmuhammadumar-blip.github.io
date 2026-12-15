@@ -1,8 +1,9 @@
 import React, { useRef, useState } from "react";
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from "expo-audio";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { colors } from "../lib/theme";
+import { getUserFacingError } from '../lib/user-facing-error';
 
 const MAX_RECORDING_SECONDS = 60;
 const MIN_RECORDING_MS = 650;
@@ -53,7 +54,7 @@ export default function VoiceMessageRecorderButton({ disabled = false, onSend }:
       } catch {}
       Alert.alert(
         "Recording failed",
-        error instanceof Error ? error.message : "Lumo could not start the microphone.",
+        getUserFacingError(error, { context: 'permission', fallback: 'LUMO could not start the microphone. Check microphone permissions.', operation: 'start voice recording' }),
       );
     } finally {
       setBusy(false);
@@ -84,7 +85,7 @@ export default function VoiceMessageRecorderButton({ disabled = false, onSend }:
     } catch (error) {
       Alert.alert(
         "Voice message not sent",
-        error instanceof Error ? error.message : "Check your connection and try again.",
+        getUserFacingError(error, { context: 'send', operation: 'send voice message' }),
       );
     } finally {
       setBusy(false);

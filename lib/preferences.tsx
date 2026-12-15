@@ -16,6 +16,7 @@ import {
   type AppColors,
   setActiveTheme,
 } from './theme';
+import { setUserFacingErrorLocale } from './user-facing-error';
 
 export type Locale = 'uz' | 'en' | 'ru';
 
@@ -65,6 +66,10 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     theme: DEFAULT_THEME,
     locale: detectDeviceLocale(),
   });
+
+  useEffect(() => {
+    setUserFacingErrorLocale(locale);
+  }, [locale]);
 
   useEffect(() => {
     let active = true;

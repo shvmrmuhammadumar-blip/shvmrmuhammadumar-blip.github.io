@@ -11,8 +11,9 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { useFocusEffect, useSegments } from 'expo-router';
+import { getAppContentWidth } from '../../lib/responsive';
 import { useAuth } from '../../lib/auth';
 import {
   formatCoinAmount,
@@ -27,9 +28,10 @@ import { supabase } from '../../lib/supabase';
 import { colors } from '../../lib/theme';
 import WalletScreen from './wallet';
 import GiftsStoreScreen from '../gifts/index';
+import ProfileCosmeticsScreen from '../../components/ProfileCosmeticsScreen';
 import { useThemedStyles } from "../../lib/theme-styles";
 
-type PerksPanel = 'overview' | 'wallet' | 'plus' | 'gifts';
+type PerksPanel = 'overview' | 'wallet' | 'plus' | 'gifts' | 'cosmetics';
 type GiftPreviewTab = 'store' | 'collection';
 type CoinTransaction = {
   id: string;
@@ -95,10 +97,12 @@ function GiftPreviewCard({
 export default function PerksScreen() {
   const lumoStyles = useThemedStyles(styles);
   const { width } = useWindowDimensions();
+  const segments = useSegments();
+  const contentWidth = getAppContentWidth(width, segments[0] === '(tabs)');
   const { session } = useAuth();
   const userId = session?.user?.id ?? '';
-  const isWide = width >= 920;
-  const drawerWidth = Math.min(width * 0.88, 360);
+  const isWide = contentWidth >= 920;
+  const drawerWidth = Math.min(contentWidth * 0.88, 360);
 
   const [panel, setPanel] = useState<PerksPanel>('overview');
   const [giftPreviewTab, setGiftPreviewTab] = useState<GiftPreviewTab>('store');
@@ -215,7 +219,9 @@ export default function PerksScreen() {
       ? 'LUMO Plus'
       : panel === 'gifts'
         ? 'Gift Vault'
-        : 'Perks';
+        : panel === 'cosmetics'
+          ? 'Profile Cosmetics'
+          : 'Perks';
 
   const visibleGifts: Array<GiftCatalogItem | GiftInventoryItem> = giftPreviewTab === 'store'
     ? catalog.slice(0, 5)
@@ -327,6 +333,23 @@ export default function PerksScreen() {
                 ) : (
                   <Ionicons name="alert-circle-outline" size={17} color={colors.muted} />
                 )}
+                <Ionicons name="chevron-forward" size={16} color={colors.dim} />
+              </Pressable>
+
+              <Pressable
+                onPress={() => openPanel('cosmetics')}
+                style={({ pressed }) => [lumoStyles.plusRow, pressed && lumoStyles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Open Profile Cosmetics"
+              >
+                <View style={lumoStyles.plusIcon}>
+                  <Ionicons name="aperture-outline" size={19} color={colors.accentStrong} />
+                </View>
+                <View style={lumoStyles.plusCopy}>
+                  <Text style={lumoStyles.plusEyebrow}>PROFILE STYLE</Text>
+                  <Text style={lumoStyles.plusTitle}>Profile Cosmetics</Text>
+                  <Text numberOfLines={1} style={lumoStyles.plusDescription}>Animated Water Flow and Fire Flow frames</Text>
+                </View>
                 <Ionicons name="chevron-forward" size={16} color={colors.dim} />
               </Pressable>
 
@@ -455,6 +478,8 @@ export default function PerksScreen() {
             />
           ) : panel === 'plus' ? (
             <WalletScreen key="perks-plus" embedded initialSection="premium" />
+          ) : panel === 'cosmetics' ? (
+            <ProfileCosmeticsScreen />
           ) : (
             <GiftsStoreScreen
               key={'perks-gifts-' + giftPreviewTab}
@@ -501,6 +526,17 @@ export default function PerksScreen() {
               <View style={lumoStyles.drawerItemCopy}>
                 <Text style={lumoStyles.drawerItemTitle}>LUMO Plus</Text>
                 <Text style={lumoStyles.drawerItemDescription}>Membership status and benefits</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={colors.dim} />
+            </Pressable>
+
+            <View style={lumoStyles.drawerDivider} />
+            <Text style={lumoStyles.drawerSectionLabel}>PROFILE STYLE</Text>
+            <Pressable onPress={() => openPanel('cosmetics')} style={lumoStyles.drawerItem} accessibilityRole="button">
+              <View style={lumoStyles.drawerItemIcon}><Ionicons name="aperture-outline" size={18} color={colors.accentStrong} /></View>
+              <View style={lumoStyles.drawerItemCopy}>
+                <Text style={lumoStyles.drawerItemTitle}>Profile Cosmetics</Text>
+                <Text style={lumoStyles.drawerItemDescription}>Animated frames and your collection</Text>
               </View>
               <Ionicons name="chevron-forward" size={16} color={colors.dim} />
             </Pressable>

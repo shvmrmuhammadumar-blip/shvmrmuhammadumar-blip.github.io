@@ -14,6 +14,7 @@ import { Alert } from '../lib/alert';
 import { useRouter } from 'expo-router';
 import Avatar from '../components/Avatar';
 import { useAuth } from '../lib/auth';
+import { getUserFacingError } from '../lib/user-facing-error';
 import { supabase } from '../lib/supabase';
 import { pickImage, uploadImage } from '../lib/api';
 import { colors } from '../lib/theme';
@@ -51,7 +52,7 @@ export default function EditProfile() {
         setAvatarUrl(data.avatar_url ?? null);
         setLoadError('');
       } catch (error) {
-        if (active) setLoadError(error instanceof Error ? error.message : 'Could not load your profile.');
+        if (active) setLoadError(getUserFacingError(error, { context: 'load', operation: 'load profile' }));
       } finally {
         if (active) setLoading(false);
       }
@@ -65,7 +66,7 @@ export default function EditProfile() {
       const uri = await pickImage([1, 1]);
       if (uri) setNewAvatarUri(uri);
     } catch (error) {
-      Alert.alert('Photo library unavailable', error instanceof Error ? error.message : 'Please try again.');
+      Alert.alert('Photo library unavailable', getUserFacingError(error, { context: 'load', operation: 'select profile photo' }));
     }
   };
 
@@ -84,12 +85,12 @@ export default function EditProfile() {
         .update({ username: name, full_name: fullName.trim() || null, bio: bio.trim() || null, avatar_url: finalAvatar })
         .eq('id', me);
       if (error) {
-        Alert.alert('Could not save', error.code === '23505' ? 'That username is already taken.' : error.message);
+        Alert.alert('Could not save', error.code === '23505' ? 'That username is already taken.' : getUserFacingError(error, { context: 'save', operation: 'save profile' }));
         return;
       }
       router.back();
     } catch (e: any) {
-      Alert.alert('Could not save', e?.message ?? 'Please try again.');
+      Alert.alert('Could not save', getUserFacingError(e, { context: 'save', operation: 'save profile' }));
     } finally {
       setBusy(false);
     }

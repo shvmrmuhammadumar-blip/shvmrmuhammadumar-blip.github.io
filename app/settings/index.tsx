@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Stack, useRouter } from 'expo-router';
 import { Alert } from '../../lib/alert';
 import { useAuth } from '../../lib/auth';
@@ -79,7 +79,45 @@ export default function SettingsHome() {
 
   return (
     <View style={[lumoStyles.screen, { backgroundColor: palette.bg }]}>
-      <Stack.Screen options={{ title: t(locale, 'Settings'), headerShown: true, headerStyle: { backgroundColor: palette.bg }, headerTintColor: palette.text, headerTitleStyle: { color: palette.text, fontWeight: '700' } }} />
+      <Stack.Screen
+        options={{
+          title: t(locale, 'Settings'),
+          headerShown: true,
+          headerStyle: { backgroundColor: palette.bg },
+          headerTintColor: palette.text,
+          headerTitleStyle: { color: palette.text, fontWeight: '700' },
+          headerShadowVisible: false,
+          headerBackVisible: false,
+          headerLeft: () => (
+            <Pressable
+              onPress={() => {
+                if (router.canGoBack()) {
+                  router.back();
+                } else {
+                  router.replace('/(tabs)');
+                }
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t(locale, 'Go back')}
+              style={{
+                width: 40,
+                height: 40,
+                marginLeft: 4,
+                marginRight: 12,
+                borderRadius: 20,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.surfaceRaised,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="chevron-back" size={23} color={palette.text} />
+            </Pressable>
+          ),
+        }}
+      />
       <FlatList
         data={query.trim() ? [] : settingsSections.filter((section) => section.id !== 'appearance' && section.id !== 'language')}
         keyExtractor={(item) => item.id}
@@ -88,9 +126,6 @@ export default function SettingsHome() {
         contentContainerStyle={[lumoStyles.content, { paddingHorizontal: 12 }]}
         ListHeaderComponent={
           <View>
-            <Text style={[lumoStyles.kicker, { color: palette.accent }]}>{t(locale, 'Settings').toUpperCase()}</Text>
-            <Text style={[lumoStyles.title, { color: palette.text }]}>{t(locale, 'Settings')}</Text>
-
             <View style={[lumoStyles.accountCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
               <Image
                 source={require('../../assets/lumo-mark.png')}

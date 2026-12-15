@@ -16,12 +16,13 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { supabase } from "./supabase";
 import { useAuth } from "./auth";
 import { Alert } from "./alert";
+import { getUserFacingError } from './user-facing-error';
 import Avatar from "../components/Avatar";
-import DirectCallRoom from "../components/DirectCallRoom";
+const DirectCallRoom = React.lazy(() => import("../components/DirectCallRoom"));
 
 export type DirectCallType = "audio" | "video";
 export type DirectCallStatus =
@@ -69,7 +70,7 @@ const DirectCallsContext = createContext<DirectCallsContextValue | null>(null);
 const db = supabase as any;
 
 function messageFrom(error: unknown, fallback: string) {
-  return error instanceof Error && error.message ? error.message : fallback;
+  return getUserFacingError(error, { context: 'generic', fallback, operation: 'direct call' });
 }
 
 async function invokeCallAction(body: Record<string, unknown>) {
@@ -381,16 +382,26 @@ function DirectCallLayer() {
 
   if (call.credentials) {
     return (
-      <DirectCallRoom
-        key={call.call.id}
-        url={call.credentials.url}
-        token={call.credentials.token}
-        callType={call.call.call_type}
-        remoteName={call.remote.username}
-        remoteAvatar={call.remote.avatar_url}
-        onConnected={() => markConnected(call.call.id)}
-        onHangup={() => void endCall()}
-      />
+      <React.Suspense
+        fallback={
+          <View style={styles.pendingOverlay}>
+            <SafeAreaView style={styles.screen}>
+              <ActivityIndicator color="#D8FF72" size="large" />
+            </SafeAreaView>
+          </View>
+        }
+      >
+        <DirectCallRoom
+          key={call.call.id}
+          url={call.credentials.url}
+          token={call.credentials.token}
+          callType={call.call.call_type}
+          remoteName={call.remote.username}
+          remoteAvatar={call.remote.avatar_url}
+          onConnected={() => markConnected(call.call.id)}
+          onHangup={() => void endCall()}
+        />
+      </React.Suspense>
     );
   }
 

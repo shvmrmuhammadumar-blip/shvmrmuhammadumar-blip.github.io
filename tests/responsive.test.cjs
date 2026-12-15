@@ -20,6 +20,7 @@ helperModule._compile(compiled, helperPath);
 
 const {
   getAppContentWidth,
+  getAppSidebarWidth,
   getProfileLayoutMetrics,
   getStudioBodyWidth,
   getSearchGridMetrics,
@@ -27,14 +28,17 @@ const {
   getMarketGridMetrics,
 } = helperModule.exports;
 
-test('app content width accounts for mobile, tablet and desktop navigation', () => {
+test('app content width expands the navigation rail smoothly across tablet and desktop', () => {
   assert.equal(getAppContentWidth(280, true), 280);
   assert.equal(getAppContentWidth(320, true), 320);
   assert.equal(getAppContentWidth(768, true), 768);
   assert.equal(getAppContentWidth(899, true), 899);
-  assert.equal(getAppContentWidth(900, true), 824);
-  assert.equal(getAppContentWidth(1279, true), 1203);
+  assert.equal(getAppSidebarWidth(899, true), 0);
+  assert.equal(getAppSidebarWidth(900, true), 76);
+  assert.equal(getAppSidebarWidth(1280, true), 236);
+  assert.ok(Math.abs(getAppContentWidth(1279, true) - 1043.421052631579) < 0.001);
   assert.equal(getAppContentWidth(1280, true), 1044);
+  assert.ok(getAppContentWidth(1280, true) - getAppContentWidth(1279, true) < 1);
   assert.equal(getAppContentWidth(1280, false), 1280);
 });
 
@@ -183,8 +187,8 @@ test('Studio sidebar breakpoint uses the space left after the LUMO sidebar', () 
   const cases = [
     { viewport: 899, insideTabs: true, appContent: 899, studioSidebar: false, body: 899 },
     { viewport: 900, insideTabs: true, appContent: 824, studioSidebar: false, body: 824 },
-    { viewport: 1039, insideTabs: true, appContent: 963, studioSidebar: false, body: 963 },
-    { viewport: 1279, insideTabs: true, appContent: 1203, studioSidebar: false, body: 1203 },
+    { viewport: 1039, insideTabs: true, appContent: 904.4736842105264, studioSidebar: false, body: 904.4736842105264 },
+    { viewport: 1279, insideTabs: true, appContent: 1043.421052631579, studioSidebar: false, body: 1043.421052631579 },
     { viewport: 1280, insideTabs: true, appContent: 1044, studioSidebar: false, body: 1044 },
     { viewport: 1366, insideTabs: true, appContent: 1130, studioSidebar: false, body: 1130 },
     { viewport: 1396, insideTabs: true, appContent: 1160, studioSidebar: false, body: 1160 },
@@ -196,9 +200,9 @@ test('Studio sidebar breakpoint uses the space left after the LUMO sidebar', () 
     const contentWidth = getAppContentWidth(item.viewport, item.insideTabs);
     const studioSidebar = contentWidth >= 1260;
 
-    assert.equal(contentWidth, item.appContent);
+    assert.ok(Math.abs(contentWidth - item.appContent) < 0.001);
     assert.equal(studioSidebar, item.studioSidebar);
-    assert.equal(getStudioBodyWidth(contentWidth), item.body);
+    assert.ok(Math.abs(getStudioBodyWidth(contentWidth) - item.body) < 0.001);
   }
 
   const frameSource = fs.readFileSync(
@@ -274,13 +278,14 @@ test('mobile bottom navigation keeps five equal-width tabs and identical icon sl
   assert.match(tabsSource, /tabBarStyle: \{[\s\S]*?width: '100%',[\s\S]*?flexDirection: 'row'/);
   assert.match(tabsSource, /tabBarItemStyle: \{\s*width: '20%',\s*maxWidth: '20%',\s*flexBasis: '20%',\s*flexGrow: 0,\s*flexShrink: 0,\s*minWidth: 0,/);
   assert.match(tabsSource, /tabBarIconStyle: \{\s*width: '100%',\s*height: 44,/);
-  assert.match(tabsSource, /tabIconSlot: \{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' \}/);
+  assert.match(tabsSource, /tabIconSlot: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }/);
   assert.equal((tabsSource.match(/<View style=\{styles\.tabIconSlot\}>/g) ?? []).length, 2);
   assert.equal((tabsSource.match(/tabBarIcon: icon\(/g) ?? []).length, 4);
-  assert.match(tabsSource, /height: 62,[\s\S]*?paddingHorizontal: 6,/);
+  assert.ok(tabsSource.includes('height: 62,'));
+  assert.ok(tabsSource.includes('paddingHorizontal: 6,'));
   assert.match(tabsSource, /const isCompactPhone = windowWidth < 380;/);
   assert.match(tabsSource, /headerRightCompact: \{\s*gap: 5,/);
-  assert.match(tabsSource, /headerTitleContainerStyle: \{ flex: 1, minWidth: 0, marginRight: 4 \}/);
+  assert.match(tabsSource, /headerTitleContainerStyle: \{ flex: 1, minWidth: 0, marginRight: isUltraCompact \? 1 : 4 \}/);
 });
 
 test('Ionicons font is registered at the root for early web preloading', () => {
@@ -301,7 +306,7 @@ test('Home header keeps the inline profile search between the Lumo brand and mod
   );
 
   assert.match(tabsSource, /function HomeHeaderTitle\(\{ showWord \}: \{ showWord: boolean \}\)/);
-  assert.match(tabsSource, /<BrandTitle showWord=\{showWord\} \/>[\s\S]*?<View style=\{lumoStyles\.headerProfileSearch\}>/);
+  assert.match(tabsSource, /<BrandTitle showWord=\{showWord\} \/>[\s\S]*?<View style=\{\[lumoStyles\.headerProfileSearch/);
   assert.match(tabsSource, /<HomeHeaderTitle showWord=\{isTablet\} \/>/);
   assert.match(tabsSource, /placeholder="Search profiles"/);
   assert.match(tabsSource, /onChangeText=\{setQuery\}/);
@@ -349,7 +354,7 @@ test('Home shell keeps enough width for its horizontal header between tablet bre
   assert.match(tabsSource, /headerProfileSearch: \{[^}]*maxWidth: 440/);
   assert.equal(getAppContentWidth(899, true), 899);
   assert.equal(getAppContentWidth(900, true), 824);
-  assert.equal(getAppContentWidth(1279, true), 1203);
+  assert.ok(Math.abs(getAppContentWidth(1279, true) - 1043.421052631579) < 0.001);
   assert.equal(getAppContentWidth(1280, true), 1044);
 });
 
@@ -481,13 +486,13 @@ test('Profile grid and opened posts fit the exact Lumo shell width at every brea
     { width: 390, height: 844, content: 390, desktop: false, grid: 358, tile: 175, wide: false, media: 350, mediaHeight: 385 },
     { width: 899, height: 900, content: 899, desktop: false, grid: 867, tile: 429.5, wide: false, media: 720, mediaHeight: 530 },
     { width: 900, height: 900, content: 824, desktop: false, grid: 792, tile: 392, wide: false, media: 720, mediaHeight: 530 },
-    { width: 901, height: 768, content: 825, desktop: false, grid: 793, tile: 392.5, wide: false, media: 720, mediaHeight: 441 },
+    { width: 901, height: 768, content: 824.578947368421, desktop: false, grid: 792.578947368421, tile: 392.2894736842105, wide: false, media: 720, mediaHeight: 441 },
     { width: 900, height: 600, content: 824, desktop: false, grid: 792, tile: 392, wide: false, media: 720, mediaHeight: 326 },
-    { width: 960, height: 900, content: 884, desktop: false, grid: 852, tile: 422, wide: false, media: 720, mediaHeight: 530 },
-    { width: 1040, height: 900, content: 964, desktop: false, grid: 932, tile: 462, wide: false, media: 720, mediaHeight: 530 },
-    { width: 1055, height: 900, content: 979, desktop: false, grid: 947, tile: 469.5, wide: false, media: 720, mediaHeight: 530 },
-    { width: 1056, height: 900, content: 980, desktop: true, grid: 588, tile: 290, wide: true, media: '100%', mediaHeight: 558 },
-    { width: 1279, height: 900, content: 1203, desktop: true, grid: 811, tile: 401.5, wide: true, media: '100%', mediaHeight: 640 },
+    { width: 960, height: 900, content: 858.7368421052631, desktop: false, grid: 826.7368421052631, tile: 409.36842105263156, wide: false, media: 720, mediaHeight: 530 },
+    { width: 1040, height: 900, content: 905.0526315789474, desktop: false, grid: 873.0526315789474, tile: 432.5263157894737, wide: false, media: 720, mediaHeight: 530 },
+    { width: 1055, height: 900, content: 913.7368421052631, desktop: false, grid: 881.7368421052631, tile: 436.86842105263156, wide: false, media: 720, mediaHeight: 530 },
+    { width: 1056, height: 900, content: 914.3157894736842, desktop: false, grid: 882.3157894736842, tile: 437.1578947368421, wide: false, media: 720, mediaHeight: 530 },
+    { width: 1279, height: 900, content: 1043.421052631579, desktop: true, grid: 651.421052631579, tile: 321.7105263157895, wide: true, media: '100%', mediaHeight: 600 },
     { width: 1280, height: 640, content: 1044, desktop: true, grid: 652, tile: 322, wide: false, media: 720, mediaHeight: 354 },
     { width: 1280, height: 900, content: 1044, desktop: true, grid: 652, tile: 322, wide: true, media: '100%', mediaHeight: 601 },
     { width: 1440, height: 960, content: 1204, desktop: true, grid: 812, tile: 402, wide: true, media: '100%', mediaHeight: 640 },
@@ -495,10 +500,10 @@ test('Profile grid and opened posts fit the exact Lumo shell width at every brea
 
   for (const item of cases) {
     const metrics = getProfileLayoutMetrics(item.width, item.height, true);
-    assert.equal(metrics.contentWidth, item.content);
+    assert.ok(Math.abs(metrics.contentWidth - item.content) < 0.001);
     assert.equal(metrics.desktopProfile, item.desktop);
-    assert.equal(metrics.gridWidth, item.grid);
-    assert.equal(metrics.tileWidth, item.tile);
+    assert.ok(Math.abs(metrics.gridWidth - item.grid) < 0.001);
+    assert.ok(Math.abs(metrics.tileWidth - item.tile) < 0.001);
     assert.equal(metrics.widePost, item.wide);
     assert.equal(metrics.postMediaWidth, item.media);
     assert.equal(metrics.postMediaHeight, item.mediaHeight);
@@ -514,17 +519,17 @@ test('Profile grid and opened posts fit the exact Lumo shell width at every brea
 test('Profile post viewer switches layout using the real content width after the LUMO rail', () => {
   const at900 = getProfileLayoutMetrics(900, 900, true);
   const at1024 = getProfileLayoutMetrics(1024, 900, true);
-  const justBelowSplit = getProfileLayoutMetrics(1055, 900, true);
-  const split = getProfileLayoutMetrics(1056, 900, true);
-  const shortSplit = getProfileLayoutMetrics(1056, 699, true);
+  const justBelowSplit = getProfileLayoutMetrics(1169, 900, true);
+  const split = getProfileLayoutMetrics(1170, 900, true);
+  const shortSplit = getProfileLayoutMetrics(1170, 699, true);
 
   assert.equal(at900.contentWidth, 824);
   assert.equal(at900.widePost, false);
   assert.equal(at900.postMediaWidth, 720);
   assert.equal(at1024.widePost, false);
-  assert.equal(justBelowSplit.contentWidth, 979);
+  assert.ok(Math.abs(justBelowSplit.contentWidth - 979.7368421052631) < 0.001);
   assert.equal(justBelowSplit.widePost, false);
-  assert.equal(split.contentWidth, 980);
+  assert.ok(Math.abs(split.contentWidth - 980.3157894736842) < 0.001);
   assert.equal(split.widePost, true);
   assert.equal(split.postMediaWidth, '100%');
   assert.equal(split.postMediaHeight, 558);
@@ -533,7 +538,7 @@ test('Profile post viewer switches layout using the real content width after the
   assert.ok(split.postMediaHeight + 106 <= 900);
 });
 
-test('Profile post media frames cannot grow wider than their media viewport', () => {
+test('Profile media frames stay constrained and gift viewer supports full gesture controls', () => {
   const profileSource = fs.readFileSync(
     path.join(__dirname, '..', 'components', 'ProfileView.tsx'),
     'utf8',
@@ -574,11 +579,43 @@ test('Profile post media frames cannot grow wider than their media viewport', ()
     path.join(__dirname, '..', 'lib', 'gift-viewer-html.ts'),
     'utf8',
   );
-  assert.match(giftViewerSource, /camera-controls/);
-  assert.match(giftViewerSource, /disable-zoom/);
-  assert.match(giftViewerSource, /disable-pan/);
-  assert.match(giftViewerSource, /min-camera-orbit="auto 75deg auto"/);
-  assert.match(giftViewerSource, /max-camera-orbit="auto 75deg auto"/);
-  assert.match(giftViewerSource, /touch-action: pan-y/);
-  assert.doesNotMatch(giftViewerSource, /auto-rotate|rotation-per-second/);
+  assert.ok(giftViewerSource.includes('OrbitControls'));
+  assert.ok(giftViewerSource.includes('controls.enableZoom = false'));
+  assert.ok(giftViewerSource.includes('controls.enablePan = false'));
+  assert.ok(giftViewerSource.includes('controls.minPolarAngle = Math.PI / 2'));
+  assert.ok(giftViewerSource.includes('controls.maxPolarAngle = Math.PI / 2'));
+  assert.ok(giftViewerSource.includes('controls.enableRotate = true'));
+  assert.match(giftViewerSource, /touch-action: none/);
+  assert.match(giftViewerSource, /addEventListener/);
+  assert.doesNotMatch(giftViewerSource, /controls.screenSpacePanning|controls.minDistance|controls.maxDistance|auto-rotate|rotation-per-second/);
+});
+
+test('Perks and embedded Gift Vault use the usable width after the desktop navigation rail', () => {
+  const cases = [
+    { viewport: 900, wide: false },
+    { viewport: 920, wide: false },
+    { viewport: 1040, wide: false },
+    { viewport: 1100, wide: true },
+    { viewport: 1280, wide: true },
+  ];
+
+  for (const item of cases) {
+    const contentWidth = getAppContentWidth(item.viewport, true);
+    assert.equal(contentWidth >= 920, item.wide, 'Incorrect Perks/Gift Vault layout at ' + item.viewport + 'px');
+  }
+
+  const perksSource = fs.readFileSync(
+    path.join(__dirname, '..', 'app', '(tabs)', 'perks.tsx'),
+    'utf8',
+  );
+  assert.match(perksSource, /getAppContentWidth\(width, segments\[0\] === '\(tabs\)'\)/);
+  assert.match(perksSource, /const isWide = contentWidth >= 920/);
+
+  const giftsSource = fs.readFileSync(
+    path.join(__dirname, '..', 'app', 'gifts', 'index.tsx'),
+    'utf8',
+  );
+  assert.match(giftsSource, /getAppContentWidth\(width, embedded\)/);
+  assert.match(giftsSource, /const isWide = contentWidth >= 920/);
+  assert.match(giftsSource, /const isMobile = contentWidth < 600/);
 });

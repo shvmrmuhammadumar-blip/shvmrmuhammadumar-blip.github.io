@@ -10,7 +10,7 @@ import {
 import { Image } from "expo-image";
 import { useEvent, useEventListener } from "expo";
 import { VideoView, useVideoPlayer } from "expo-video";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Avatar from "../../components/Avatar";
@@ -337,11 +337,37 @@ export default function PostViewerScreen() {
     });
   };
 
+  const onDeletePost = () => {
+    if (!post || !me || post.user_id !== me) return;
+    Alert.alert("Delete this post?", "This action cannot be undone.", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: async () => {
+          const { error } = await supabase
+            .from("posts")
+            .delete()
+            .eq("id", post.id)
+            .eq("user_id", me);
+          if (error) {
+            Alert.alert(
+              "Could not delete post",
+              error.message || "Please try again.",
+            );
+            return;
+          }
+          goBack();
+        },
+      },
+    ]);
+  };
+
   if (loading) {
     return (
       <View style={lumoStyles.loadingScreen}>
         <StatusBar hidden />
-        <ActivityIndicator color={resolveThemeColor("#B9C7D6", "color")} size="small" />
+        <ActivityIndicator color={resolveThemeColor(colors.accent, "color")} size="small" />
       </View>
     );
   }
@@ -359,7 +385,7 @@ export default function PostViewerScreen() {
           <Ionicons name="arrow-back" size={21} color={resolveThemeColor(colors.mediaText, "color")} />
         </Pressable>
         <View style={lumoStyles.unavailableContent}>
-          <Ionicons name="eye-off-outline" size={28} color={resolveThemeColor("#9AA5B2", "color")} />
+          <Ionicons name="eye-off-outline" size={28} color={resolveThemeColor(colors.muted, "color")} />
           <Text style={lumoStyles.unavailableText}>Post unavailable</Text>
         </View>
       </View>
@@ -381,7 +407,7 @@ export default function PostViewerScreen() {
             <ReelVideo uri={post.video_url} topInset={insets.top} ownerId={post.user_id} viewerId={me ?? ""} contentId={post.id} />
           ) : (
             <View style={lumoStyles.mediaFallback}>
-              <Ionicons name="videocam-off-outline" size={30} color={resolveThemeColor("#9AA5B2", "color")} />
+              <Ionicons name="videocam-off-outline" size={30} color={resolveThemeColor(colors.muted, "color")} />
             </View>
           )
         ) : post.image_url ? (
@@ -393,7 +419,7 @@ export default function PostViewerScreen() {
           />
         ) : (
           <View style={lumoStyles.mediaFallback}>
-            <Ionicons name="image-outline" size={30} color={resolveThemeColor("#9AA5B2", "color")} />
+            <Ionicons name="image-outline" size={30} color={resolveThemeColor(colors.muted, "color")} />
           </View>
         )}
 
@@ -408,6 +434,17 @@ export default function PostViewerScreen() {
           >
             <Ionicons name="arrow-back" size={21} color={resolveThemeColor(colors.mediaText, "color")} />
           </Pressable>
+          {post.user_id === me && (
+            <Pressable
+              onPress={onDeletePost}
+              style={lumoStyles.backButton}
+              accessibilityRole="button"
+              accessibilityLabel="Post options and delete"
+              hitSlop={8}
+            >
+              <Ionicons name="ellipsis-horizontal" size={21} color={resolveThemeColor(colors.mediaText, "color")} />
+            </Pressable>
+          )}
         </View>
 
         <View style={[lumoStyles.actionRail, { bottom: insets.bottom + 126 }]}>
@@ -421,7 +458,7 @@ export default function PostViewerScreen() {
             <Ionicons
               name={liked ? "heart" : "heart-outline"}
               size={31}
-              color={liked ? resolveThemeColor("#FF6478", "color") : resolveThemeColor(colors.mediaText, "color")}
+              color={liked ? resolveThemeColor(colors.like, "color") : resolveThemeColor(colors.mediaText, "color")}
             />
             <Text style={lumoStyles.actionCount}>{likeCount}</Text>
           </Pressable>
@@ -452,7 +489,7 @@ export default function PostViewerScreen() {
             <Ionicons
               name={isSaved ? "bookmark" : "bookmark-outline"}
               size={27}
-              color={isSaved ? resolveThemeColor("#B9C7D6", "color") : resolveThemeColor(colors.mediaText, "color")}
+              color={isSaved ? resolveThemeColor(colors.accent, "color") : resolveThemeColor(colors.mediaText, "color")}
             />
           </Pressable>
         </View>
@@ -510,7 +547,7 @@ const styles = StyleSheet.create({
   loadingScreen: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: colors.mediaBg },
   unavailableScreen: { flex: 1, backgroundColor: colors.mediaBg },
   unavailableContent: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12 },
-  unavailableText: { color: "#A5AD9F", fontSize: 13, fontWeight: "600" },
+  unavailableText: { color: colors.muted, fontSize: 13, fontWeight: "600" },
   mediaFallback: { ...StyleSheet.absoluteFill, alignItems: "center", justifyContent: "center", backgroundColor: colors.mediaBg },
   topBar: { position: "absolute", top: 0, left: 0, right: 0, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between", zIndex: 4 },
   backButton: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(0,0,0,0.42)", borderWidth: 1, borderColor: "rgba(255,255,255,0.12)" },

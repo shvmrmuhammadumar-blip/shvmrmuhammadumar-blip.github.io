@@ -11,49 +11,55 @@ html,
 body,
 #root {
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   min-height: 100%;
   background: var(--lumo-bg);
 }
-
+html,
+body {
+  overflow-x: clip;
+}
+#root {
+  min-width: 0;
+}
+@media (max-width: 319px) {
+  #root * {
+    min-width: 0 !important;
+    max-width: 100%;
+  }
+}
 *,
 *::before,
 *::after {
   box-sizing: border-box;
 }
-
 img,
 video,
 canvas {
   max-width: 100%;
 }
-
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--lumo-border) transparent;
 }
-
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-
 *::-webkit-scrollbar-track {
   background: transparent;
 }
-
 *::-webkit-scrollbar-thumb {
   background: var(--lumo-border);
   border: 2px solid transparent;
   border-radius: 999px;
   background-clip: padding-box;
 }
-
 :focus-visible {
   outline: 2px solid var(--lumo-focus) !important;
   outline-offset: 3px;
 }
-
 input,
 textarea,
 select,
@@ -61,7 +67,6 @@ select,
 [role="textbox"] {
   font-size: 16px;
 }
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

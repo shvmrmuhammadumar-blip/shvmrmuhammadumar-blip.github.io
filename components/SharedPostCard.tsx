@@ -3,7 +3,7 @@ import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from "
 import { Image } from "expo-image";
 import { useEvent } from "expo";
 import { VideoView, useVideoPlayer, type VideoThumbnail } from "expo-video";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from "expo-router";
 import Avatar from "./Avatar";
 import { supabase } from "../lib/supabase";

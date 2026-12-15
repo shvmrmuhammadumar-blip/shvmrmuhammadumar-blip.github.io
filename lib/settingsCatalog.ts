@@ -97,30 +97,13 @@ export const settingsSections: SettingsSection[] = [
   {
     id: 'notifications',
     title: 'Notifications',
-    description: 'Notification controls require a configured delivery system.',
-    items: [
-      {
-        title: 'Push and in-app notifications',
-        description: 'Push and in-app notification delivery is not configured.',
-      },
-      {
-        title: 'Likes, comments, follows, and mentions',
-        description: 'Per-category preferences are unavailable until notifications exist.',
-      },
-      {
-        title: 'Messages and story activity',
-        description: 'Message and story notification preferences are not available.',
-      },
-      {
-        title: 'Email notifications and quiet hours',
-        description: 'Email notifications and scheduled quiet hours are not configured.',
-      },
-    ],
+    description: 'Choose which activity updates LUMO shows while you are using the app.',
+    items: [],
   },
   {
     id: 'appearance',
     title: 'Appearance',
-    description: 'Choose one of five compact LUMO color themes.',
+    description: 'Choose one of five LUMO color themes.',
     items: [
       { title: 'Obsidian', description: 'Graphite and soft silver.', available: true },
       { title: 'Light', description: 'Clean light surfaces.', available: true },
@@ -142,25 +125,8 @@ export const settingsSections: SettingsSection[] = [
   {
     id: 'messaging',
     title: 'Messaging',
-    description: 'Messaging preference controls are not configured.',
-    items: [
-      {
-        title: 'Message requests and who can message you',
-        description: 'The current messaging system has no request or per-user permission model.',
-      },
-      {
-        title: 'Typing indicators and read receipts',
-        description: 'These messaging features are not implemented.',
-      },
-      {
-        title: 'Media downloads and link previews',
-        description: 'Automatic media download and link preview preferences are not implemented.',
-      },
-      {
-        title: 'Muted and archived conversations',
-        description: 'Conversation mute and archive controls are not implemented.',
-      },
-    ],
+    description: 'Control message requests, privacy, media loading, and conversations.',
+    items: [],
   },
   {
     id: 'stories',
@@ -181,49 +147,61 @@ export const settingsSections: SettingsSection[] = [
       },
       {
         title: 'Feed recommendations and sensitive content',
-        description: 'Recommendation and content sensitivity preferences are not implemented.',
+        description: 'For You ranking uses fresh posts, visible engagement and creators you follow. Sensitive posts follow your show, blur or hide preference.',
       },
     ],
   },
   {
     id: 'data',
     title: 'Data & storage',
-    description: 'Manage data requests and local storage where supported.',
+    description: 'Manage device cache, media quality, data exports, and account requests.',
     items: [
       {
-        title: 'Data export',
-        description: 'A secure export request workflow is not configured.',
+        title: 'Automatic cache cleanup',
+        description: 'Temporary image cache is cleared after each 30-day period.',
+        available: true,
       },
       {
-        title: 'Cache and storage usage',
-        description: 'The app does not currently measure or manage a local media cache.',
+        title: 'Device storage and cache usage',
+        description: 'View available device storage and the estimated LUMO cache size.',
+        available: true,
       },
       {
         title: 'Media quality and data saver',
-        description: 'Upload quality and network-saving preferences are not implemented.',
+        description: 'Save data with smaller chat previews and adjustable image upload quality.',
+        available: true,
+      },
+      {
+        title: 'Data export',
+        description: 'Share an authenticated JSON export of your account data.',
+        available: true,
       },
       {
         title: 'Deactivate or delete account',
-        description: 'Permanent deletion requires a secure server-side workflow and verification.',
+        description: 'Send a verified account action request to LUMO Support.',
+        available: true,
       },
     ],
   },
   {
     id: 'help',
     title: 'Help & legal',
-    description: 'Support and legal destinations are not configured in this app.',
+    description: 'Contact LUMO support, track requests, and manage sent reports.',
     items: [
       {
-        title: 'Help center and contact support',
-        description: 'No support URL or contact destination is configured.',
+        title: 'Support center and request history',
+        description: 'Send questions or report account and app issues to the LUMO support team.',
+        available: true,
       },
       {
-        title: 'Report a problem and send feedback',
-        description: 'There is no configured submission service, so reports cannot be sent.',
+        title: 'Telegram support delivery',
+        description: 'Support requests are delivered securely through the official LUMO bot.',
+        available: true,
       },
       {
-        title: 'Privacy policy and terms',
-        description: 'Legal document destinations have not been configured.',
+        title: 'Privacy and safety',
+        description: 'Review what account details are shared with the support team.',
+        available: true,
       },
     ],
   },

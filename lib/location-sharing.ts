@@ -1,12 +1,7 @@
 import * as Location from 'expo-location';
-import * as TaskManager from 'expo-task-manager';
 import { supabase } from './supabase';
 
 export const LOCATION_TASK_NAME = 'LUMO_BACKGROUND_LOCATION';
-
-type BackgroundLocationPayload = {
-  locations?: Location.LocationObject[];
-};
 
 async function saveCoordinates(userId: string, location: Location.LocationObject) {
   const { coords } = location;
@@ -24,32 +19,6 @@ async function saveCoordinates(userId: string, location: Location.LocationObject
 
   if (error) throw error;
 }
-
-TaskManager.defineTask<BackgroundLocationPayload>(
-  LOCATION_TASK_NAME,
-  async ({ data, error }) => {
-    if (error || !data?.locations?.length) return;
-
-    try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const userId = sessionData.session?.user.id;
-      if (!userId) return;
-
-      const { data: sharing } = await supabase
-        .from('user_locations')
-        .select('sharing_enabled')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-      if (!sharing?.sharing_enabled) return;
-
-      const latest = data.locations[data.locations.length - 1];
-      await saveCoordinates(userId, latest);
-    } catch {
-      // A later location event retries transient network failures.
-    }
-  },
-);
 
 export async function getLocationSharingState(userId: string) {
   const { data, error } = await supabase

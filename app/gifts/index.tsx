@@ -1,20 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Image, Linking, Modal, Pressable, ScrollView, StyleSheet,
+  ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet,
   Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import GiftModelViewer from '../../components/GiftModelViewer';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { getAppContentWidth, getResponsiveViewportMode } from '../../lib/responsive';
 import { useAuth } from '../../lib/auth';
 import {
-  createGiftRequestKey, findGiftRecipient, formatCoinAmount, getGiftCatalog,
+  createGiftRequestKey, findGiftRecipient, formatCoinAmount, getGiftCatalog, getGiftCollections,
   getMyCoinBalance, getMyGiftInventory, purchaseGift, transferGift,
-  type GiftCatalogItem, type GiftInventoryItem,
+  type GiftCatalogItem, type GiftCollection, type GiftInventoryItem,
 } from '../../lib/gifts';
 import { getPlatformRoles } from '../../lib/market-official';
 import { colors } from '../../lib/theme';
-import { supabase } from '../../lib/supabase';
 import { useThemedStyles, resolveThemeColor } from "../../lib/theme-styles";
 
 
@@ -49,13 +49,14 @@ function GiftArtwork({ item, compact = false, mobile = false }: { item: GiftCata
   );
 }
 
-function GiftCard({ item, onPreview, isMobile = false, isDeveloper = false }: { item: GiftCatalogItem; onPreview: () => void; isMobile?: boolean; isDeveloper?: boolean }) {
+function GiftCard({ item, onPreview, isMobile = false, isUltraCompact = false }: { item: GiftCatalogItem; onPreview: () => void; isMobile?: boolean; isUltraCompact?: boolean }) {
   const lumoStyles = useThemedStyles(styles);
   const accent = rarityColor[item.rarity] ?? colors.accentStrong;
   return (
     <Pressable onPress={onPreview} style={({ pressed }) => [
       lumoStyles.giftCard,
       isMobile && lumoStyles.giftCardMobile,
+      isUltraCompact && lumoStyles.giftCardUltraCompact,
       { borderColor: resolveThemeColor("#252525", "borderColor") },
       pressed && lumoStyles.giftCardPressed,
     ]}>
@@ -69,24 +70,17 @@ function GiftCard({ item, onPreview, isMobile = false, isDeveloper = false }: { 
         </View>
         <Text style={[lumoStyles.giftName, isMobile && lumoStyles.giftNameMobile]} numberOfLines={1}>{item.title}</Text>
         {item.description ? <Text style={[lumoStyles.giftDescription, isMobile && lumoStyles.giftDescriptionMobile]} numberOfLines={2}>{item.description}</Text> : null}
+        <Text style={[lumoStyles.addedDate, isMobile && lumoStyles.addedDateMobile]}>
+          ADDED · {new Date(item.created_at).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}
+        </Text>
         <View style={[lumoStyles.cardFooter, isMobile && lumoStyles.cardFooterMobile]}>
           <View style={lumoStyles.coinTag}>
-            {isDeveloper ? (
-              <>
-                <Ionicons name="flask-outline" size={12} color={colors.accentStrong} />
-                <Text style={[lumoStyles.priceValue, isMobile && lumoStyles.priceValueMobile]}>$0.10</Text>
-                <Text style={lumoStyles.coinTagLabel}>TEST</Text>
-              </>
-            ) : (
-              <>
-                <Ionicons name="aperture" size={12} color={colors.accentStrong} />
-                <Text style={[lumoStyles.priceValue, isMobile && lumoStyles.priceValueMobile]}>{formatCoinAmount(item.coin_price)}</Text>
-                <Text style={lumoStyles.coinTagLabel}>COINS</Text>
-              </>
-            )}
+            <Ionicons name="aperture" size={12} color={colors.accentStrong} />
+            <Text style={[lumoStyles.priceValue, isMobile && lumoStyles.priceValueMobile]}>{formatCoinAmount(item.coin_price)}</Text>
+            <Text style={lumoStyles.coinTagLabel}>COINS</Text>
           </View>
           <View style={lumoStyles.openHint}>
-            <Text style={lumoStyles.openHintText}>OPEN</Text>
+            <Text style={lumoStyles.openHintText}>BUY</Text>
             <Ionicons name="arrow-up-right-box" size={12} color={accent} />
           </View>
         </View>
@@ -104,8 +98,12 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
   const { width } = useWindowDimensions();
   const { session } = useAuth();
   const userId = session?.user?.id ?? '';
-  const isWide = width >= 920;
-  const isMobile = width < 600;
+  // Gift Vault can render inside Perks (with the LUMO sidebar) or as a
+  // standalone route. Use its actual content width in either context.
+  const contentWidth = getAppContentWidth(width, embedded);
+  const isWide = contentWidth >= 920;
+  const isMobile = contentWidth < 600;
+  const isUltraCompact = getResponsiveViewportMode(contentWidth).ultraCompact;
   const [activeTab, setActiveTab] = useState<StoreTab>(initialTab ?? 'store');
 
   useEffect(() => {
@@ -118,6 +116,8 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
   }, [params.tab]);
 
   const [catalog, setCatalog] = useState<GiftCatalogItem[]>([]);
+  const [giftCollections, setGiftCollections] = useState<GiftCollection[]>([]);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [inventory, setInventory] = useState<GiftInventoryItem[]>([]);
   const [coinBalance, setCoinBalance] = useState(0);
   const [platformRoles, setPlatformRoles] = useState<string[]>([]);
@@ -132,39 +132,23 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
   const [recipient, setRecipient] = useState<{ id: string; username: string; full_name: string | null } | null>(null);
   const pendingKeys = useRef<Record<string, string>>({});
   const isManager = platformRoles.some((role) => ['owner', 'developer', 'admin'].includes(role));
-  const isDeveloper = platformRoles.some((role) => String(role) === 'developer');
 
   const load = useCallback(async () => {
     if (!userId) {
-      setCatalog([]); setInventory([]); setCoinBalance(0); setLoading(false);
+      setCatalog([]); setGiftCollections([]); setInventory([]); setCoinBalance(0); setLoading(false);
       return;
     }
     setLoading(true); setError('');
     try {
-      const [nextCatalog, nextInventory, nextBalance, nextRoles] = await Promise.all([
-        getGiftCatalog(), getMyGiftInventory(), getMyCoinBalance(),
+      const [nextCatalog, nextCollections, nextInventory, nextBalance, nextRoles] = await Promise.all([
+        getGiftCatalog(), getGiftCollections(), getMyGiftInventory(), getMyCoinBalance(),
         getPlatformRoles(userId).catch(() => []),
       ]);
       setCatalog(nextCatalog);
+      setGiftCollections(nextCollections);
       setInventory(nextInventory);
       setCoinBalance(nextBalance);
       setPlatformRoles(nextRoles);
-      if (nextRoles.some((role) => String(role) === 'developer')) {
-        const { data: providerOrders, error: ordersError } = await (supabase as any)
-          .from('developer_payment_orders')
-          .select('gift_id, provider, status, idempotency_key')
-          .eq('user_id', userId)
-          .eq('product_type', 'gift')
-          .order('created_at', { ascending: false })
-          .limit(30);
-        if (ordersError) throw ordersError;
-        for (const order of providerOrders ?? []) {
-          const slot = `provider-purchase:${order.gift_id}:${order.provider}`;
-          if (order.status !== 'pending' && pendingKeys.current[slot] === order.idempotency_key) {
-            delete pendingKeys.current[slot];
-          }
-        }
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The gift collection could not be loaded.');
     } finally {
@@ -173,6 +157,33 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
   }, [userId]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  useEffect(() => {
+    if (selectedCollectionId && !giftCollections.some((collection) => collection.id === selectedCollectionId)) {
+      setSelectedCollectionId(null);
+    }
+  }, [giftCollections, selectedCollectionId]);
+
+  useEffect(() => {
+    const nextExpiry = giftCollections
+      .map((collection) => collection.expires_at ? new Date(collection.expires_at).getTime() : Number.POSITIVE_INFINITY)
+      .filter((timestamp) => Number.isFinite(timestamp) && timestamp > Date.now())
+      .sort((a, b) => a - b)[0];
+    if (!nextExpiry) return;
+
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setGiftCollections((current) => current.filter((collection) =>
+        !collection.expires_at || new Date(collection.expires_at).getTime() > now
+      ));
+    }, Math.min(2_147_483_647, Math.max(0, nextExpiry - Date.now() + 100)));
+
+    return () => clearTimeout(timer);
+  }, [giftCollections]);
+
+  const filteredCatalog = selectedCollectionId
+    ? catalog.filter((item) => item.collection_id === selectedCollectionId)
+    : catalog;
 
   const openSend = (item: GiftInventoryItem) => {
     setSelectedInventory(item); setRecipientUsername(''); setRecipientMessage('');
@@ -221,39 +232,6 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The purchase could not be completed.');
     } finally { setBusy(false); }
-  };
-
-  const startDeveloperGiftPayment = async (provider: 'payme' | 'click') => {
-    if (!selectedGift || !isDeveloper || busy) return;
-    setBusy(true);
-    setError('');
-    const requestSlot = `provider-purchase:${selectedGift.id}:${provider}`;
-    const idempotencyKey = pendingKeys.current[requestSlot] ?? createGiftRequestKey();
-    pendingKeys.current[requestSlot] = idempotencyKey;
-    try {
-      const { data, error: paymentError } = await supabase.functions.invoke(
-        'developer-payment-create',
-        {
-          body: {
-            product_type: 'gift',
-            provider,
-            gift_id: selectedGift.id,
-            idempotency_key: idempotencyKey,
-          },
-        },
-      );
-      if (paymentError) throw paymentError;
-      if (!data?.success || typeof data.checkout_url !== 'string') {
-        throw new Error(data?.error ?? 'The payment provider did not return a checkout link.');
-      }
-      await Linking.openURL(data.checkout_url);
-      setNotice(`${selectedGift.title}: ${provider.toUpperCase()} Sandbox checkout opened for $0.10. The gift appears in your collection only after provider confirmation.`);
-      setSelectedGift(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'The test checkout could not be opened. Retry safely.');
-    } finally {
-      setBusy(false);
-    }
   };
 
   const giftContent = (
@@ -315,20 +293,42 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
             ) : null}
           </View>
 
+          {activeTab === 'store' && giftCollections.length ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={lumoStyles.collectionFilters}>
+              <Pressable
+                onPress={() => setSelectedCollectionId(null)}
+                style={[lumoStyles.collectionFilter, !selectedCollectionId && lumoStyles.collectionFilterActive]}
+              >
+                <Text style={[lumoStyles.collectionFilterText, !selectedCollectionId && lumoStyles.collectionFilterTextActive]}>ALL GIFTS</Text>
+              </Pressable>
+              {giftCollections.map((collection) => (
+                <Pressable
+                  key={collection.id}
+                  onPress={() => setSelectedCollectionId(collection.id)}
+                  style={[lumoStyles.collectionFilter, selectedCollectionId === collection.id && lumoStyles.collectionFilterActive]}
+                >
+                  <Text style={[lumoStyles.collectionFilterText, selectedCollectionId === collection.id && lumoStyles.collectionFilterTextActive]} numberOfLines={1}>
+                    {collection.title}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          ) : null}
+
           {notice ? <View style={lumoStyles.notice}><Ionicons name="checkmark-circle" size={17} color={colors.success} /><Text style={lumoStyles.noticeText}>{notice}</Text></View> : null}
           {error && !selectedInventory ? <Text style={lumoStyles.errorText}>{error}</Text> : null}
 
           {loading ? (
             <View style={lumoStyles.loadingState}><ActivityIndicator color={colors.accentStrong} /><Text style={lumoStyles.stateText}>Preparing your collection…</Text></View>
           ) : activeTab === 'store' ? (
-            catalog.length ? (
-              <View style={[lumoStyles.giftGrid, isMobile && lumoStyles.giftGridMobile]}>{catalog.map((item) => <GiftCard key={item.id} item={item} isMobile={isMobile} isDeveloper={isDeveloper} onPreview={() => { setError(''); setSelectedGift(item); }} />)}</View>
+            filteredCatalog.length ? (
+              <View style={[lumoStyles.giftGrid, isMobile && lumoStyles.giftGridMobile, isUltraCompact && lumoStyles.giftGridUltraCompact]}>{filteredCatalog.map((item) => <GiftCard key={item.id} item={item} isMobile={isMobile} isUltraCompact={isUltraCompact} onPreview={() => { setError(''); setSelectedGift(item); }} />)}</View>
             ) : (
               <View style={lumoStyles.emptyState}>
                 <View style={lumoStyles.emptyIcon}><Ionicons name="cube-outline" size={28} color={colors.accentStrong} /></View>
                 <Text style={lumoStyles.emptyEyebrow}>THE FIRST DROP IS IN PROGRESS</Text>
-                <Text style={lumoStyles.emptyTitle}>The first gift drop is being prepared.</Text>
-                <Text style={lumoStyles.emptyDescription}>Original 3D gifts will appear here after the LUMO team uploads and publishes their GLB models.</Text>
+                <Text style={lumoStyles.emptyTitle}>{selectedCollectionId ? 'This holiday drop is being prepared.' : 'The first gift drop is being prepared.'}</Text>
+                <Text style={lumoStyles.emptyDescription}>{selectedCollectionId ? 'New gifts for this celebration will appear here as soon as they are published.' : 'Original 3D gifts will appear here after the LUMO team uploads and publishes their GLB models.'}</Text>
                 {isManager ? <Text style={lumoStyles.managerHint}>Open Manage to upload a 3D gift and publish it.</Text> : null}
               </View>
             )
@@ -336,9 +336,9 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
             inventory.length ? (
               <View style={lumoStyles.giftGrid}>
                 {inventory.map((entry) => entry.gift ? (
-                  <View key={entry.id} style={lumoStyles.inventoryCard}>
+                  <View key={entry.id} style={[lumoStyles.inventoryCard, isUltraCompact && lumoStyles.inventoryCardUltraCompact]}>
                     <GiftArtwork item={entry.gift} compact />
-                    <View style={lumoStyles.inventoryInfo}>
+                    <View style={[lumoStyles.inventoryInfo, isUltraCompact && lumoStyles.inventoryInfoUltraCompact]}>
                       <Text style={lumoStyles.rarity}>{rarityLabel[entry.gift.rarity] ?? entry.gift.rarity.toUpperCase()}</Text>
                       <Text style={lumoStyles.giftName} numberOfLines={1}>{entry.gift.title}</Text>
                       <Text style={lumoStyles.inventoryDate}>ADDED {new Date(entry.created_at).toLocaleDateString()}</Text>
@@ -395,35 +395,25 @@ export default function GiftsStoreScreen({ embedded = false, onOpenWallet, initi
             </View>
             <Text style={lumoStyles.modalTitle}>{selectedGift?.title}</Text>
             <Text style={lumoStyles.modalDescription}>Swipe left or right to rotate the gift. Zoom and vertical rotation are locked.</Text>
-            {isDeveloper ? (
-              <>
-                <View style={lumoStyles.modalPrice}>
-                  <Text style={lumoStyles.modalPriceLabel}>DEVELOPER TEST PRICE</Text>
-                  <View style={lumoStyles.priceRow}>
-                    <Ionicons name="flask-outline" size={18} color={colors.accentStrong} />
-                    <Text style={lumoStyles.modalPriceValue}>$0.10 USD</Text>
-                  </View>
-                  <Text style={lumoStyles.modalDescription}>Approximately 1,200 UZS. This test price is for Developer accounts only.</Text>
-                </View>
-                {error ? <Text style={lumoStyles.errorText}>{error}</Text> : null}
-                <Pressable disabled={busy} onPress={() => void startDeveloperGiftPayment('payme')} style={[lumoStyles.modalPrimary, busy && lumoStyles.disabled]}>
-                  {busy ? <ActivityIndicator color={colors.bg} /> : <><Text style={lumoStyles.modalPrimaryText}>Payme Sandbox · $0.10</Text><Ionicons name="arrow-forward" size={16} color={colors.bg} /></>}
-                </Pressable>
-                <Pressable disabled={busy} onPress={() => void startDeveloperGiftPayment('click')} style={[lumoStyles.modalPrimary, busy && lumoStyles.disabled]}>
-                  {busy ? <ActivityIndicator color={colors.bg} /> : <><Text style={lumoStyles.modalPrimaryText}>Click Sandbox · $0.10</Text><Ionicons name="arrow-forward" size={16} color={colors.bg} /></>}
-                </Pressable>
-                <Text style={lumoStyles.balanceAvailable}>The gift is added only after the payment provider confirms the transaction.</Text>
-              </>
-            ) : (
-              <>
-                <View style={lumoStyles.modalPrice}><Text style={lumoStyles.modalPriceLabel}>TOTAL</Text><View style={lumoStyles.priceRow}><Ionicons name="aperture-outline" size={18} color={colors.accentStrong} /><Text style={lumoStyles.modalPriceValue}>{formatCoinAmount(selectedGift?.coin_price ?? 0)} LUMO Coins</Text></View></View>
-                <Text style={lumoStyles.balanceAvailable}>Available balance: {formatCoinAmount(coinBalance)} Coins</Text>
-                {error ? <Text style={lumoStyles.errorText}>{error}</Text> : null}
-                <Pressable disabled={busy} onPress={() => void buyGift()} style={[lumoStyles.modalPrimary, busy && lumoStyles.disabled]}>
-                  {busy ? <ActivityIndicator color={colors.bg} /> : <><Text style={lumoStyles.modalPrimaryText}>Confirm gift</Text><Ionicons name="arrow-forward" size={16} color={colors.bg} /></>}
-                </Pressable>
-              </>
-            )}
+            <View style={lumoStyles.modalPrice}>
+              <Text style={lumoStyles.modalPriceLabel}>TOTAL</Text>
+              <View style={lumoStyles.priceRow}>
+                <Ionicons name="aperture-outline" size={18} color={colors.accentStrong} />
+                <Text style={lumoStyles.modalPriceValue}>{formatCoinAmount(selectedGift?.coin_price ?? 0)} LUMO Coins</Text>
+              </View>
+            </View>
+            <Text style={lumoStyles.balanceAvailable}>Available balance: {formatCoinAmount(coinBalance)} Coins</Text>
+            {coinBalance < (selectedGift?.coin_price ?? 0) ? (
+              <Text style={lumoStyles.errorText}>Not enough LUMO Coins. Add Coins in Wallet before buying this gift.</Text>
+            ) : null}
+            {error ? <Text style={lumoStyles.errorText}>{error}</Text> : null}
+            <Pressable
+              disabled={busy || coinBalance < (selectedGift?.coin_price ?? 0)}
+              onPress={() => void buyGift()}
+              style={[lumoStyles.modalPrimary, (busy || coinBalance < (selectedGift?.coin_price ?? 0)) && lumoStyles.disabled]}
+            >
+              {busy ? <ActivityIndicator color={colors.bg} /> : <><Text style={lumoStyles.modalPrimaryText}>Buy</Text><Ionicons name="arrow-forward" size={16} color={colors.bg} /></>}
+            </Pressable>
             <Pressable disabled={busy} onPress={() => setSelectedGift(null)} style={lumoStyles.modalCancel}><Text style={lumoStyles.modalCancelText}>Not now</Text></Pressable>
           </View>
         </View>
@@ -514,8 +504,10 @@ const styles = StyleSheet.create({
   manageButtonText: { color: colors.accentStrong, fontSize: 10, fontWeight: '800' },
   giftGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start', gap: 14 },
   giftGridMobile: { gap: 10, justifyContent: 'space-between' },
+  giftGridUltraCompact: { gap: 8, justifyContent: 'flex-start' },
   giftCard: { width: '23.5%', minWidth: 220, flexGrow: 0, flexDirection: 'column', borderRadius: 17, overflow: 'hidden', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   giftCardMobile: { width: '48%', maxWidth: '49%', minWidth: 0, flexGrow: 0 },
+  giftCardUltraCompact: { width: '100%', maxWidth: '100%', minWidth: 0, flexGrow: 1 },
   giftCardPressed: { opacity: 0.88, transform: [{ scale: 0.985 }] },
   artwork: { width: '100%', height: 170, flexShrink: 0, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', backgroundColor: colors.mediaBg },
   artworkCompact: { width: 76, height: 88, flexShrink: 0, backgroundColor: colors.mediaBg },
@@ -533,6 +525,13 @@ const styles = StyleSheet.create({
   giftNameMobile: { fontSize: 12 },
   giftDescription: { color: colors.muted, fontSize: 9, lineHeight: 13, marginTop: 1, minHeight: 26 },
   giftDescriptionMobile: { fontSize: 8, lineHeight: 11, minHeight: 22 },
+  addedDate: { color: colors.dim, fontSize: 7, fontWeight: '800', letterSpacing: 0.45, marginTop: 5 },
+  addedDateMobile: { fontSize: 6, letterSpacing: 0.25, marginTop: 4 },
+  collectionFilters: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingBottom: 12 },
+  collectionFilter: { minHeight: 32, justifyContent: 'center', paddingHorizontal: 11, borderRadius: 9, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  collectionFilterActive: { borderColor: colors.accentStrong, backgroundColor: colors.accentSoft },
+  collectionFilterText: { color: colors.muted, fontSize: 8, fontWeight: '900', letterSpacing: 0.45 },
+  collectionFilterTextActive: { color: colors.accentStrong },
   cardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 5, marginTop: 7 },
   cardFooterMobile: { marginTop: 5 },
   coinTag: { minHeight: 27, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
@@ -542,8 +541,10 @@ const styles = StyleSheet.create({
   priceValueMobile: { fontSize: 10 },
   openHint: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   openHintText: { color: colors.dim, fontSize: 7, fontWeight: '900', letterSpacing: 0.8 },
-  inventoryCard: { width: '48%', minWidth: 260, flexGrow: 1, flexDirection: 'row', borderRadius: 17, overflow: 'hidden', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  inventoryCard: { width: '48%', minWidth: 0, flexGrow: 1, flexDirection: 'row', borderRadius: 17, overflow: 'hidden', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  inventoryCardUltraCompact: { width: '100%', maxWidth: '100%', flexDirection: 'column' },
   inventoryInfo: { flex: 1, minWidth: 0, padding: 13, justifyContent: 'center' },
+  inventoryInfoUltraCompact: { width: '100%', padding: 10 },
   inventoryDate: { color: colors.dim, fontSize: 8, fontWeight: '800', letterSpacing: 0.7, marginTop: 7 },
   sendButton: { alignSelf: 'flex-start', minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 14, paddingHorizontal: 11, borderRadius: 9, backgroundColor: colors.accentStrong },
   sendButtonText: { color: colors.bg, fontSize: 9, fontWeight: '900' },

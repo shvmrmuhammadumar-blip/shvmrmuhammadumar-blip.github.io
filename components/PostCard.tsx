@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Modal,
@@ -11,18 +11,22 @@ import {
 import { Image } from 'expo-image';
 import { useSegments } from 'expo-router';
 import { getAppContentWidth } from '../lib/responsive';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Avatar from './Avatar';
+import type { ProfileFrameSlug } from './ProfileCosmeticFrame';
 import LumoLikeIcon from './LumoLikeIcon';
 import LumoVideoPlayer from './LumoVideoPlayer';
 import { colors } from '../lib/theme';
 import { timeAgo } from '../lib/api';
+import { supabase } from '../lib/supabase';
 import type { Post } from '../lib/types';
 import { useThemedStyles } from "../lib/theme-styles";
+import { usePreferences } from "../lib/preferences";
 
 type Props = {
   post: Post;
   myId: string;
+  profileFrameSlug?: ProfileFrameSlug | null;
   onLike: (post: Post) => void;
   onOpenComments: (post: Post) => void;
   onOpenUser: (userId: string) => void;
@@ -32,6 +36,7 @@ type Props = {
   onShare: (post: Post) => void;
   onOpenVideo?: (post: Post) => void;
   autoPlayVideo?: boolean;
+  sensitiveContentMode?: 'show' | 'blur' | 'hide';
 };
 
 function formatCount(count: number): string {
@@ -43,6 +48,7 @@ function formatCount(count: number): string {
 export default function PostCard({
   post,
   myId,
+  profileFrameSlug,
   onLike,
   onOpenComments,
   onOpenUser,
@@ -52,9 +58,37 @@ export default function PostCard({
   onShare,
   onOpenVideo,
   autoPlayVideo = false,
+  sensitiveContentMode,
 }: Props) {
   const lumoStyles = useThemedStyles(styles);
+  const { palette } = usePreferences();
   const [menuVisible, setMenuVisible] = useState(false);
+  const [sensitiveRevealed, setSensitiveRevealed] = useState(false);
+  const [viewerSensitiveMode, setViewerSensitiveMode] = useState<'show' | 'blur' | 'hide'>('blur');
+
+  useEffect(() => {
+    if (sensitiveContentMode) return;
+    let active = true;
+    void (supabase as any).from('content_preferences')
+      .select('sensitive_content_mode')
+      .eq('user_id', myId)
+      .maybeSingle()
+      .then(({ data, error }: { data: { sensitive_content_mode?: 'show' | 'blur' | 'hide' } | null; error: unknown }) => {
+        if (error) throw error;
+        if (active) setViewerSensitiveMode(data?.sensitive_content_mode ?? 'blur');
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [myId, sensitiveContentMode]);
+
+  useEffect(() => {
+    setSensitiveRevealed(false);
+  }, [post.id, post.is_sensitive]);
+
+  const effectiveSensitiveMode = sensitiveContentMode ?? viewerSensitiveMode;
+  const isSensitiveMasked = Boolean(
+    post.is_sensitive && effectiveSensitiveMode === 'blur' && !sensitiveRevealed,
+  );
   const lastMediaTapRef = useRef(0);
   const heartScale = useRef(new Animated.Value(0.3)).current;
   const heartOpacity = useRef(new Animated.Value(0)).current;
@@ -115,6 +149,8 @@ export default function PostCard({
     lastMediaTapRef.current = now;
   };
 
+  if (post.is_sensitive && effectiveSensitiveMode === 'hide') return null;
+
   return (
     <View style={[lumoStyles.card, { width: cardWidth }]}>
       {/* Header */}
@@ -125,7 +161,7 @@ export default function PostCard({
           accessibilityRole="button"
           accessibilityLabel={`Open profile of ${username}`}
         >
-          <Avatar uri={post.profiles?.avatar_url} name={username} size={38} hasStory={false} />
+          <Avatar uri={post.profiles?.avatar_url} name={username} size={38} hasStory={false} frameSlug={profileFrameSlug} />
           <View style={lumoStyles.authorMeta}>
             <View style={lumoStyles.nameRow}>
               <Text style={lumoStyles.username}>{username}</Text>
@@ -155,10 +191,22 @@ export default function PostCard({
               analytics={{ ownerId: post.user_id, contentId: post.id, contentType: 'post' }}
               style={lumoStyles.videoPlayer}
               bottomInset={8}
-              autoPlay={autoPlayVideo}
+              autoPlay={autoPlayVideo && !isSensitiveMasked}
               compact
               onOpenClip={() => onOpenVideo?.(post)}
             />
+            {isSensitiveMasked ? (
+              <Pressable
+                style={lumoStyles.sensitiveOverlay}
+                onPress={() => setSensitiveRevealed(true)}
+                accessibilityRole="button"
+                accessibilityLabel="Reveal sensitive content"
+              >
+                <Ionicons name="eye-off-outline" size={30} color="#FFFFFF" />
+                <Text style={lumoStyles.sensitiveOverlayTitle}>Sensitive content</Text>
+                <Text style={lumoStyles.sensitiveOverlayHint}>Tap to reveal</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : (
           <View style={[lumoStyles.mediaUnavailable, { height: mediaHeight }]}>
@@ -194,9 +242,21 @@ export default function PostCard({
                 transform: [{ scale: heartScale }, { rotate: "-10deg" }],
               }}
             >
-              <LumoLikeIcon size={104} active color="#E7EDF4" />
+              <LumoLikeIcon size={104} active color={palette.like} />
             </Animated.View>
           </Pressable>
+          {isSensitiveMasked ? (
+            <Pressable
+              style={lumoStyles.sensitiveOverlay}
+              onPress={() => setSensitiveRevealed(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Reveal sensitive content"
+            >
+              <Ionicons name="eye-off-outline" size={30} color="#FFFFFF" />
+              <Text style={lumoStyles.sensitiveOverlayTitle}>Sensitive content</Text>
+              <Text style={lumoStyles.sensitiveOverlayHint}>Tap to reveal</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
@@ -210,9 +270,9 @@ export default function PostCard({
             accessibilityRole="button"
             accessibilityLabel={liked ? 'Unlike post' : 'Like post'}
           >
-            <LumoLikeIcon size={26} active={liked} color={liked ? "#B9C7D6" : colors.text} />
+            <LumoLikeIcon size={26} active={liked} color={liked ? palette.like : palette.text} />
             {likeCount > 0 && (
-              <Text style={[lumoStyles.actionCount, liked && { color: "#B9C7D6" }]}>
+              <Text style={[lumoStyles.actionCount, liked && { color: palette.like }]}>
                 {formatCount(likeCount)}
               </Text>
             )}
@@ -412,6 +472,25 @@ const styles = StyleSheet.create({
   videoPlayer: {
     width: "100%",
     height: "100%",
+  },
+  sensitiveOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 20,
+    backgroundColor: "rgba(5,8,7,0.9)",
+  },
+  sensitiveOverlayTitle: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "900",
+    letterSpacing: 0.1,
+  },
+  sensitiveOverlayHint: {
+    color: "#D6DFD6",
+    fontSize: 11,
+    fontWeight: "700",
   },
   mediaUnavailable: {
     width: "100%",

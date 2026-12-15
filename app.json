@@ -55,7 +55,14 @@
       "@config-plugins/react-native-webrtc",
       "expo-font",
       "expo-image",
-      "expo-status-bar"
+      "expo-status-bar",
+      [
+        "expo-notifications",
+        {
+          "color": "#D8FF72",
+          "defaultChannel": "default"
+        }
+      ]
     ],
     "web": {
       "bundler": "metro",

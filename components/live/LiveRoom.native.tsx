@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   AudioSession,
   AndroidAudioTypePresets,
@@ -14,6 +14,7 @@ import { Track } from 'livekit-client';
 import type { TrackReferenceOrPlaceholder } from '@livekit/react-native';
 import { getLiveConnectionToken, type LiveRole } from '../../lib/live';
 import { useThemedStyles, resolveThemeColor } from "../../lib/theme-styles";
+import { getUserFacingError } from '../../lib/user-facing-error';
 
 
 type Props = {
@@ -243,7 +244,7 @@ export default function LiveRoomNative({ sessionId, onConnectionChange }: Props)
         }}
         onDisconnected={() => onConnectionChangeRef.current?.(false)}
         onError={(roomError) => {
-          setError(roomError.message);
+          setError(getUserFacingError(roomError, { context: 'generic', fallback: 'The live connection was interrupted. Check your internet and try again.', operation: 'live connection' }));
           onConnectionChangeRef.current?.(false);
         }}
       >

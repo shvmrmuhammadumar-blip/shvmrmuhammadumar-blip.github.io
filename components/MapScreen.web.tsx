@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, PanResponder, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { Image } from 'expo-image';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as L from 'leaflet';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../lib/auth';
@@ -9,6 +9,7 @@ import { supabase } from '../lib/supabase';
 import { colors, radii, type AppColors, type ThemeId } from '../lib/theme';
 import { useThemedStyles, resolveThemeColor } from "../lib/theme-styles";
 import { usePreferences } from "../lib/preferences";
+import { getUserFacingError } from "../lib/user-facing-error";
 
 
 type Coordinate = { latitude: number; longitude: number };
@@ -155,7 +156,7 @@ export default function MapScreenWeb() {
   const [permissionState, setPermissionState] = useState<PermissionState>('unknown');
   const [message, setMessage] = useState('');
   const [panelExpanded, setPanelExpanded] = useState(false);
-  const collapsedPanelHeight = Math.min(320, Math.max(260, windowHeight * 0.34));
+  const collapsedPanelHeight = Math.min(152, Math.max(116, windowHeight * 0.15));
   const expandedPanelHeight = Math.min(620, Math.max(collapsedPanelHeight + 100, windowHeight * 0.74));
   const panelHeight = useRef(new Animated.Value(collapsedPanelHeight)).current;
 
@@ -170,14 +171,36 @@ export default function MapScreenWeb() {
     return () => animation.stop();
   }, [collapsedPanelHeight, expandedPanelHeight, panelExpanded, panelHeight]);
 
+  const panelDragStartHeight = useRef(collapsedPanelHeight);
+
   const panelPanResponder = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, gesture) => Math.abs(gesture.dy) > 6,
+    onMoveShouldSetPanResponder: (_, gesture) =>
+      Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onMoveShouldSetPanResponderCapture: (_, gesture) =>
+      Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onPanResponderGrant: () => {
+      panelHeight.stopAnimation((value) => {
+        panelDragStartHeight.current = value;
+      });
+    },
+    onPanResponderMove: (_, gesture) => {
+      const nextHeight = panelDragStartHeight.current - gesture.dy;
+      panelHeight.setValue(Math.max(
+        collapsedPanelHeight,
+        Math.min(expandedPanelHeight, nextHeight),
+      ));
+    },
     onPanResponderRelease: (_, gesture) => {
-      if (gesture.dy < -24) setPanelExpanded(true);
-      else if (gesture.dy > 24) setPanelExpanded(false);
+      const nextHeight = panelDragStartHeight.current - gesture.dy;
+      setPanelExpanded(nextHeight > (collapsedPanelHeight + expandedPanelHeight) / 2);
+    },
+    onPanResponderTerminate: (_, gesture) => {
+      const nextHeight = panelDragStartHeight.current - gesture.dy;
+      setPanelExpanded(nextHeight > (collapsedPanelHeight + expandedPanelHeight) / 2);
     },
     onPanResponderTerminationRequest: () => false,
-  }), []);
+    onShouldBlockNativeResponder: () => true,
+  }), [collapsedPanelHeight, expandedPanelHeight, panelHeight]);
 
   const loadFriends = useCallback(async () => {
     if (!userId) return;
@@ -236,16 +259,12 @@ export default function MapScreenWeb() {
       if (error) throw error;
       setSharingEnabled(Boolean(state?.sharing_enabled));
       if (state) {
-        const coordinate = { latitude: state.latitude, longitude: state.longitude };
-        setMyCoordinate(coordinate);
-        setLocationAccuracy(state.accuracy_meters ?? null);
-        lastSavedCoordinateRef.current = coordinate;
+        // Stored coordinates may be stale; only the browser's current geolocation is shown as "you".
         setLastUpdated(state.updated_at);
-        lastSavedAtRef.current = Date.now();
       }
       await loadFriends();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'The map could not load. Please try again.');
+      setMessage(getUserFacingError(error, { context: 'load', operation: 'load map' }));
     } finally {
       setLoading(false);
     }
@@ -485,7 +504,7 @@ export default function MapScreenWeb() {
       mapRef.current?.flyTo([coordinate.latitude, coordinate.longitude], 16, { duration: 0.7 });
       setPermissionState('granted');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not get your location.');
+      setMessage(getUserFacingError(error, { context: 'permission', fallback: 'Could not get your location. Check browser location permissions.', operation: 'get current location' }));
     } finally {
       setLocating(false);
     }
@@ -522,7 +541,7 @@ export default function MapScreenWeb() {
         setSharingEnabled(false);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not update location sharing.');
+      setMessage(getUserFacingError(error, { context: 'save', operation: 'update location sharing' }));
     } finally {
       setSaving(false);
     }
@@ -581,8 +600,12 @@ export default function MapScreenWeb() {
         </Pressable>
       </View>
 
-      <Animated.View style={[lumoStyles.bottomPanel, { height: panelHeight, paddingBottom: Math.max(insets.bottom, 12) + 72 }]}>
-        <View style={lumoStyles.handleTouchArea} {...panelPanResponder.panHandlers}>
+      <Animated.View style={[lumoStyles.bottomPanel, { height: panelHeight, paddingBottom: Math.max(insets.bottom, 12) + (panelExpanded ? 72 : 8) }]}>
+        <View
+          style={lumoStyles.handleTouchArea}
+          {...panelPanResponder.panHandlers}
+          collapsable={false}
+        >
           <Pressable
             onPress={() => setPanelExpanded((current) => !current)}
             style={lumoStyles.handleButton}
@@ -593,7 +616,7 @@ export default function MapScreenWeb() {
             <View style={lumoStyles.panelHandle} />
           </Pressable>
         </View>
-        <View style={lumoStyles.panelHeader}>
+        <View style={[lumoStyles.panelHeader, !panelExpanded && lumoStyles.panelHeaderCollapsed]}>
           <View>
             <Text style={lumoStyles.panelEyebrow}>YOUR CIRCLE</Text>
             <Text style={lumoStyles.panelTitle}>Following on map <Text style={lumoStyles.countText}>{friends.length}</Text></Text>
@@ -603,7 +626,7 @@ export default function MapScreenWeb() {
           </Pressable>
         </View>
 
-        <View style={lumoStyles.privacyRow}>
+        {panelExpanded && <View style={lumoStyles.privacyRow}>
           <View style={lumoStyles.privacyIcon}>
             <Ionicons name={sharingEnabled ? 'navigate' : 'eye-off-outline'} size={18} color={colors.text} />
           </View>
@@ -622,7 +645,7 @@ export default function MapScreenWeb() {
               accessibilityLabel="Location sharing"
             />
           )}
-        </View>
+        </View>}
 
         {panelExpanded ? (
           <ScrollView
@@ -716,12 +739,13 @@ const styles = StyleSheet.create({
   mapControls: { position: 'absolute', right: 15, top: '41%', zIndex: 500, gap: 8 },
   mapControlButton: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(18, 22, 28, 0.96)', borderWidth: 1, borderColor: colors.glassBorder },
   bottomPanel: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 500, backgroundColor: 'rgba(12, 16, 22, 0.98)', borderTopLeftRadius: 24, borderTopRightRadius: 24, borderTopWidth: 1, borderColor: colors.glassBorder, paddingHorizontal: 18, paddingTop: 8, overflow: 'hidden' },
-  handleTouchArea: { height: 34, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginBottom: 5 },
-  handleButton: { width: 104, height: 34, alignItems: 'center', justifyContent: 'center' },
+  handleTouchArea: { height: 36, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginBottom: 3, zIndex: 501 },
+  handleButton: { width: 120, height: 36, alignItems: 'center', justifyContent: 'center' },
   panelHandle: { alignSelf: 'center', width: 50, height: 5, borderRadius: 3, backgroundColor: '#778390' },
   expandedPanelContent: { flex: 1, minHeight: 0 },
   expandedPanelContentInner: { paddingBottom: 6 },
   panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+  panelHeaderCollapsed: { marginBottom: 0 },
   panelEyebrow: { color: colors.muted, fontSize: 9, letterSpacing: 1.8, fontWeight: '800' },
   panelTitle: { color: colors.text, fontSize: 16, fontWeight: '800', marginTop: 4 },
   countText: { color: colors.muted, fontSize: 12, fontWeight: '700' },

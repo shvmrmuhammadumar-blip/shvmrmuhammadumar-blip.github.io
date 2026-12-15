@@ -13,8 +13,9 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
+import { getImagePickerQuality } from '../../lib/media-settings';
 import { Stack, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Alert } from '../../lib/alert';
 import { useAuth } from '../../lib/auth';
 import { colors } from '../../lib/theme';
@@ -72,7 +73,7 @@ export default function CreateChannel() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.85,
+      quality: await getImagePickerQuality(0.85),
     });
 
     if (!result.canceled && result.assets?.length) {

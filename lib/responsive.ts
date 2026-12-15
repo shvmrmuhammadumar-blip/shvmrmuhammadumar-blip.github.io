@@ -21,6 +21,33 @@ export function getAppContentWidth(viewportWidth: number, insideTabShell: boolea
   );
 }
 
+export type ResponsiveViewportMode = {
+  ultraCompact: boolean;
+  compactPhone: boolean;
+  mobile: boolean;
+  tablet: boolean;
+  desktop: boolean;
+  horizontalPadding: number;
+  gap: number;
+};
+
+/**
+ * Shared density rules for genuinely narrow screens. The width passed here
+ * must be the available content width (after any app navigation/sidebar).
+ */
+export function getResponsiveViewportMode(appContentWidth: number): ResponsiveViewportMode {
+  const width = Math.max(0, appContentWidth);
+  return {
+    ultraCompact: width < 280,
+    compactPhone: width < 380,
+    mobile: width < 600,
+    tablet: width >= 600 && width < 900,
+    desktop: width >= 900,
+    horizontalPadding: width < 240 ? 8 : width < 320 ? 12 : width < 420 ? 16 : width < 600 ? 20 : 24,
+    gap: width < 240 ? 6 : width < 320 ? 8 : width < 600 ? 10 : 14,
+  };
+}
+
 export function getStudioBodyWidth(appContentWidth: number) {
   // The Studio sidebar only appears once there is enough room for both
   // navigation and a useful working canvas.
@@ -46,8 +73,9 @@ export function getProfileLayoutMetrics(
   // Use the same exact Lumo shell inset as every other tab screen.
   const contentWidth = getAppContentWidth(viewportWidth, insideTabShell);
 
-  // The profile's desktop identity panel is 320px, plus 24px gap and
-  // 48px outer padding. Keep the two-column archive only when it fits.
+  // The desktop profile needs 320px for identity, 24px for the gutter,
+  // 48px for outer padding and at least ~420px for the archive.
+  // Use available app width (after the navigation rail), not raw viewport width.
   const desktopProfile = contentWidth >= 980;
   const gridWidth = desktopProfile
     ? Math.max(0, Math.min(contentWidth, 1440) - 48 - 320 - 24)
@@ -73,7 +101,7 @@ export function getProfileLayoutMetrics(
         240,
         Math.min(
           640,
-          Math.round(viewportHeight - 212),
+          Math.round(viewportHeight - 232),
           Math.round(mediaStageWidth * 1.05),
         ),
       )
@@ -110,7 +138,14 @@ export function getSearchGridMetrics(
   gap = 14,
 ): SearchGridMetrics {
   const boundedWidth = Math.min(appContentWidth, maxWidth);
-  const gridWidth = Math.max(0, boundedWidth - horizontalPadding);
+  const responsivePadding = appContentWidth < 240
+    ? 8
+    : appContentWidth < 320
+      ? 12
+      : appContentWidth < 420
+        ? 20
+        : horizontalPadding;
+  const gridWidth = Math.max(0, boundedWidth - responsivePadding);
   const columns = appContentWidth < 340 ? 1 : appContentWidth < 760 ? 2 : appContentWidth < 1180 ? 3 : 4;
   const cardWidth = Math.max(0, (gridWidth - gap * (columns - 1)) / columns);
 
@@ -131,7 +166,12 @@ export function getMarketGridMetrics(
   horizontalPadding = 18,
   gap = 12,
 ): MarketGridMetrics {
-  const gridWidth = Math.max(0, Math.min(appContentWidth, maxWidth) - horizontalPadding * 2);
+  const responsivePadding = appContentWidth < 240
+    ? 8
+    : appContentWidth < 320
+      ? 10
+      : horizontalPadding;
+  const gridWidth = Math.max(0, Math.min(appContentWidth, maxWidth) - responsivePadding * 2);
   const columns = appContentWidth < 320 ? 1 : appContentWidth < 530 ? 2 : appContentWidth < 900 ? 3 : 4;
   const cardWidth = Math.max(0, (gridWidth - gap * (columns - 1)) / columns);
   const basisValue = gridWidth > 0 ? (cardWidth / gridWidth) * 100 : 0;

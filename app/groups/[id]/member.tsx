@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Avatar from '../../../components/Avatar';
 import GroupMemberRow from '../../../components/groups/GroupMemberRow';
 import { Alert } from '../../../lib/alert';

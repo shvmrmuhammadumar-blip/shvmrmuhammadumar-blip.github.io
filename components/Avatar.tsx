@@ -2,6 +2,7 @@ import React from 'react';
 import { Text, View } from 'react-native';
 import { Image } from 'expo-image';
 import { colors } from '../lib/theme';
+import { ProfileCosmeticFrame, type ProfileFrameSlug } from './ProfileCosmeticFrame';
 
 type Props = {
   uri?: string | null;
@@ -10,6 +11,7 @@ type Props = {
   hasStory?: boolean;
   storySeen?: boolean;
   online?: boolean;
+  frameSlug?: ProfileFrameSlug | null;
 };
 
 export default function Avatar({
@@ -19,6 +21,7 @@ export default function Avatar({
   hasStory = false,
   storySeen = false,
   online = false,
+  frameSlug = null,
 }: Props) {
   const content = uri ? (
     <Image
@@ -48,24 +51,40 @@ export default function Avatar({
     </View>
   );
 
+  const visualSize = frameSlug ? size + 16 : size;
+  const visualContent = frameSlug ? (
+    <ProfileCosmeticFrame slug={frameSlug} size={visualSize}>
+      {content}
+    </ProfileCosmeticFrame>
+  ) : content;
   const dotSize = Math.max(9, Math.round(size * 0.26));
 
   if (hasStory) {
     const ringPadding = 2.5;
     const ringBorder = 2;
+    const ringSize = visualSize + (ringPadding + ringBorder) * 2;
     const ringColor = storySeen ? colors.border : colors.lime;
+
     return (
-      <View style={{ position: 'relative', width: size + (ringPadding + ringBorder) * 2, height: size + (ringPadding + ringBorder) * 2, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          position: 'relative',
+          width: ringSize,
+          height: ringSize,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
         <View
           style={{
             padding: ringPadding,
-            borderRadius: (size + (ringPadding + ringBorder) * 2) / 2,
+            borderRadius: ringSize / 2,
             borderWidth: ringBorder,
             borderColor: ringColor,
             backgroundColor: colors.bg,
           }}
         >
-          {content}
+          {visualContent}
         </View>
         {online && (
           <View
@@ -87,8 +106,8 @@ export default function Avatar({
   }
 
   return (
-    <View style={{ position: 'relative', width: size, height: size }}>
-      {content}
+    <View style={{ position: 'relative', width: visualSize, height: visualSize }}>
+      {visualContent}
       {online && (
         <View
           style={{

@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import PostCard from '../../components/PostCard';
 import UniversalForwardModal from '../../components/UniversalForwardModal';
 import type { ForwardSource } from '../../components/UniversalForwardModal';
@@ -16,9 +16,11 @@ import { LumoModulePage, LumoPanel } from '../../components/LumoModulePage';
 import { useAuth } from '../../lib/auth';
 import { supabase } from '../../lib/supabase';
 import { POST_SELECT, setLike, toggleLikeLocally } from '../../lib/api';
+import { rankFeedPosts } from '../../lib/feed-ranking';
 import { colors } from '../../lib/theme';
 import type { Post } from '../../lib/types';
 import { useThemedStyles } from "../../lib/theme-styles";
+import { getUserFacingError } from '../../lib/user-facing-error';
 
 type VideoFilter = 'For You' | 'Following' | 'Latest';
 
@@ -32,22 +34,31 @@ export default function VideoScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorText, setErrorText] = useState('');
+  const [recommendationsEnabled, setRecommendationsEnabled] = useState(true);
+  const [sensitiveContentMode, setSensitiveContentMode] = useState<'show' | 'blur' | 'hide'>('blur');
   const [forwardSource, setForwardSource] = useState<ForwardSource | null>(null);
 
   const load = useCallback(async () => {
-    let followedIds: string[] = [];
-    if (filter === 'Following') {
-      const { data: follows, error: followsError } = await supabase
-        .from('follows')
-        .select('following_id')
-        .eq('follower_id', me);
-      if (followsError) throw followsError;
-      followedIds = (follows ?? []).map((row) => row.following_id);
-      if (!followedIds.length) {
-        setPosts([]);
-        setErrorText('Follow people to see their videos here.');
-        return;
-      }
+    const [followsResult, preferencesResult] = await Promise.all([
+      supabase.from('follows').select('following_id').eq('follower_id', me),
+      (supabase as any).from('content_preferences')
+        .select('recommendations_enabled, sensitive_content_mode')
+        .eq('user_id', me)
+        .maybeSingle(),
+    ]);
+    if (followsResult.error) throw followsResult.error;
+    if (preferencesResult.error) throw preferencesResult.error;
+
+    const followedIds = [...new Set((followsResult.data ?? []).map((row) => row.following_id))];
+    const nextRecommendationsEnabled = preferencesResult.data?.recommendations_enabled ?? true;
+    const nextSensitiveMode = preferencesResult.data?.sensitive_content_mode ?? 'blur';
+    setRecommendationsEnabled(nextRecommendationsEnabled);
+    setSensitiveContentMode(nextSensitiveMode);
+
+    if (filter === 'Following' && followedIds.length === 0) {
+      setPosts([]);
+      setErrorText('Follow people to see their videos here.');
+      return;
     }
 
     let request = supabase
@@ -55,12 +66,26 @@ export default function VideoScreen() {
       .select(POST_SELECT)
       .or('media_type.eq.video,video_url.not.is.null')
       .order('created_at', { ascending: false })
-      .limit(60);
+      .order('id', { ascending: false })
+      .limit(80);
 
-    if (filter === 'Following') request = request.in('user_id', followedIds);
+    if (filter === 'Following') {
+      request = request.in('user_id', followedIds);
+    } else if (filter === 'For You' && !nextRecommendationsEnabled) {
+      request = request.in('user_id', [...new Set([me, ...followedIds])]);
+    }
+    if (nextSensitiveMode === 'hide') {
+      request = request.eq('is_sensitive', false);
+    }
+
     const { data, error } = await request;
     if (error) throw error;
-    setPosts((data as unknown as Post[]) ?? []);
+    const loadedPosts = (data as unknown as Post[]) ?? [];
+    setPosts(
+      filter === 'For You' && nextRecommendationsEnabled
+        ? rankFeedPosts(loadedPosts, [me, ...followedIds])
+        : loadedPosts,
+    );
     setErrorText('');
   }, [filter, me]);
 
@@ -72,7 +97,7 @@ export default function VideoScreen() {
         .catch((error: unknown) => {
           if (!active) return;
           setPosts([]);
-          setErrorText(error instanceof Error ? error.message : 'Could not load videos.');
+          setErrorText(getUserFacingError(error, { context: 'load', operation: 'load videos' }));
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -84,7 +109,7 @@ export default function VideoScreen() {
   const refresh = async () => {
     setRefreshing(true);
     try { await load(); }
-    catch (error) { setErrorText(error instanceof Error ? error.message : 'Could not refresh videos.'); }
+    catch (error) { setErrorText(getUserFacingError(error, { context: 'load', operation: 'refresh videos' })); }
     finally { setRefreshing(false); }
   };
 
@@ -112,7 +137,7 @@ export default function VideoScreen() {
     <LumoModulePage
       eyebrow="Lumo / Watch"
       title="Video"
-      description="Short clips and videos shared by people on Lumo. Your feed is ordered by recent posts until personalized recommendations are available."
+      description="Short clips and videos ranked by freshness, visible engagement and the creators you follow."
       iconName="play-circle-outline"
     >
       <LumoPanel style={lumoStyles.filterPanel}>
@@ -133,7 +158,11 @@ export default function VideoScreen() {
       </LumoPanel>
 
       {filter === 'For You' ? (
-        <Text style={lumoStyles.helperText}>Recommendation signals are not connected yet; recent videos are shown instead.</Text>
+        <Text style={lumoStyles.helperText}>
+          {recommendationsEnabled
+            ? 'Ranked by freshness, visible engagement and creators you follow.'
+            : 'Personalized ranking is off. Only your posts and followed creators are shown.'}
+        </Text>
       ) : null}
 
       {loading ? (
@@ -148,6 +177,7 @@ export default function VideoScreen() {
             <PostCard
               post={item}
               myId={me}
+              sensitiveContentMode={sensitiveContentMode}
               onLike={handleLike}
               onOpenComments={(post) => router.push(`/post/${post.id}`)}
               onOpenUser={(userId) => router.push(`/user/${userId}`)}

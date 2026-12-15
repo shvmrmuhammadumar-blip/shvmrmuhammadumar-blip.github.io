@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect } from 'expo-router';
 import { StudioFrame, StudioPanel } from '../../components/studio/StudioFrame';
 import { StudioChip, StudioEmpty, StudioSection } from '../../components/studio/StudioWidgets';

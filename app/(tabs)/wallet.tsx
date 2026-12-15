@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '../../lib/auth';
 import { getMyCoinBalance, formatCoinAmount } from '../../lib/gifts';
@@ -16,6 +16,14 @@ type CoinTransaction = {
   delta: number;
   balance_after: number;
   created_at: string;
+};
+
+type MonetizationSettings = {
+  coin_store_enabled: boolean;
+  premium_checkout_enabled: boolean;
+  premium_monthly_price_uzs: number | null;
+  premium_monthly_coin_bonus: number;
+  premium_duration_days: number;
 };
 
 type DeveloperPaymentOrder = {
@@ -36,6 +44,8 @@ function transactionLabel(type: string) {
   if (type === 'gift_purchase') return 'Gift acquired';
   if (type === 'gift_refund') return 'Gift refund';
   if (type === 'top_up') return 'Coin top-up';
+  if (type === 'premium_bonus') return 'Premium monthly Coin bonus';
+  if (type === 'secret_code_reward') return 'Secret Code reward';
   if (type === 'admin_adjustment') return 'Account adjustment';
   return 'Wallet activity';
 }
@@ -67,6 +77,11 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
   const [balance, setBalance] = useState(0);
   const [transactions, setTransactions] = useState<CoinTransaction[]>([]);
   const [membership, setMembership] = useState<MembershipSnapshot | null>(null);
+  const [monetizationSettings, setMonetizationSettings] = useState<MonetizationSettings | null>(null);
+  const [secretCode, setSecretCode] = useState('');
+  const [redeemWorking, setRedeemWorking] = useState(false);
+  const [redeemMessage, setRedeemMessage] = useState('');
+  const [redeemError, setRedeemError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeInfo, setActiveInfo] = useState<WalletInfoKey | null>(null);
@@ -92,6 +107,10 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
       setBalance(0);
       setTransactions([]);
       setMembership(null);
+      setMonetizationSettings(null);
+      setSecretCode('');
+      setRedeemMessage('');
+      setRedeemError('');
       setIsDeveloper(false);
       setTestPayments([]);
       setLoading(false);
@@ -102,7 +121,14 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
     setError('');
     setMembership(null);
     try {
-      const [nextBalance, nextMembership, transactionResult, developerAccess] = await Promise.all([
+      const monetizationSettingsRequest = walletDb.from('lumo_monetization_settings')
+        .select('coin_store_enabled, premium_checkout_enabled, premium_monthly_price_uzs, premium_monthly_coin_bonus, premium_duration_days')
+        .eq('singleton', true)
+        .maybeSingle()
+        .then(({ data, error }: { data: MonetizationSettings | null; error: unknown }) => error ? null : data)
+        .catch(() => null);
+
+      const [nextBalance, nextMembership, transactionResult, developerAccess, nextMonetizationSettings] = await Promise.all([
         getMyCoinBalance(),
         getMyMembership(),
         walletDb.from('coin_transactions')
@@ -111,14 +137,18 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
           .order('created_at', { ascending: false })
           .limit(20),
         walletDb.rpc('is_lumo_plus_developer_test_allowed'),
+        monetizationSettingsRequest,
       ]);
-      if (transactionResult.error) throw transactionResult.error;
-      if (developerAccess.error) throw developerAccess.error;
-      const canTestPayments = developerAccess.data === true;
+      const canTestPayments = !developerAccess.error && developerAccess.data === true;
       setIsDeveloper(canTestPayments);
       setBalance(nextBalance);
       setMembership(nextMembership);
-      setTransactions((transactionResult.data ?? []) as CoinTransaction[]);
+      setMonetizationSettings(nextMonetizationSettings);
+      if (!transactionResult.error) {
+        setTransactions((transactionResult.data ?? []) as CoinTransaction[]);
+      }
+      if (transactionResult.error) throw transactionResult.error;
+      if (developerAccess.error) throw developerAccess.error;
 
       if (canTestPayments) {
         const paymentResult = await walletDb.from('developer_payment_orders')
@@ -201,6 +231,57 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
     }
   };
 
+  const redeemSecretCode = async () => {
+    const code = secretCode.trim();
+    if (!code || redeemWorking) return;
+
+    setRedeemWorking(true);
+    setRedeemMessage('');
+    setRedeemError('');
+    try {
+      const { data, error: requestError } = await supabase.functions.invoke(
+        'lumo-secret-code-redeem',
+        { body: { code } },
+      );
+      if (requestError) throw requestError;
+
+      if (!data?.success) {
+        const messages: Record<string, string> = {
+          invalid_code: 'Invalid code.',
+          inactive_code: 'This code is inactive.',
+          expired_code: 'This code has expired.',
+          usage_limit_reached: 'This code is no longer available.',
+          already_redeemed: 'This code has already been used on this account.',
+          reward_unavailable: 'This reward is unavailable.',
+        };
+        setRedeemError(messages[String(data?.status)] ?? 'Could not redeem this code.');
+        return;
+      }
+
+      const rewards: string[] = [];
+      const coinsAwarded = Number(data.coins_awarded ?? 0);
+      const nextBalance = Number(data.coin_balance);
+      if (Number.isSafeInteger(nextBalance) && nextBalance >= 0) {
+        setBalance(nextBalance);
+      } else {
+        try {
+          setBalance(await getMyCoinBalance());
+        } catch {
+          // Keep the current display; Wallet refreshes the authoritative balance on focus.
+        }
+      }
+      if (coinsAwarded > 0) rewards.push(`+${formatCoinAmount(coinsAwarded)} LUMO Coins added`);
+      if (typeof data.gift_title === 'string' && data.gift_title) rewards.push(data.gift_title);
+      setSecretCode('');
+      setRedeemMessage(rewards.length ? rewards.join(' + ') : 'Secret Code redeemed successfully.');
+      await load();
+    } catch {
+      setRedeemError('Could not redeem this code. Try again.');
+    } finally {
+      setRedeemWorking(false);
+    }
+  };
+
   const infoDetails: Record<WalletInfoKey, { title: string; body: string }> = {
     balances: {
       title: 'Separate balances',
@@ -275,6 +356,52 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
                 </Pressable>
               </View>
 
+              <View style={lumoStyles.redeemCard}>
+                <View style={lumoStyles.redeemHeader}>
+                  <View style={lumoStyles.redeemIcon}>
+                    <Ionicons name="ticket-outline" size={19} color={colors.accentStrong} />
+                  </View>
+                  <View style={lumoStyles.redeemCopy}>
+                    <Text style={lumoStyles.redeemEyebrow}>LUMO REWARDS</Text>
+                    <Text style={lumoStyles.redeemTitle}>Redeem a Secret Code</Text>
+                  </View>
+                </View>
+                <View style={lumoStyles.redeemInputRow}>
+                  <TextInput
+                    value={secretCode}
+                    onChangeText={(value) => {
+                      setSecretCode(value.toUpperCase());
+                      setRedeemMessage('');
+                      setRedeemError('');
+                    }}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    maxLength={32}
+                    placeholder="Enter Secret Code"
+                    placeholderTextColor={colors.dim}
+                    style={lumoStyles.redeemInput}
+                    accessibilityLabel="Secret Code"
+                  />
+                  <Pressable
+                    disabled={redeemWorking || !secretCode.trim()}
+                    onPress={() => void redeemSecretCode()}
+                    style={[lumoStyles.redeemButton, (redeemWorking || !secretCode.trim()) && lumoStyles.redeemDisabled]}
+                  >
+                    {redeemWorking
+                      ? <ActivityIndicator color={colors.bg} size="small" />
+                      : <Text style={lumoStyles.redeemButtonText}>Redeem</Text>}
+                  </Pressable>
+                </View>
+                {redeemMessage ? (
+                  <View style={lumoStyles.redeemSuccess}>
+                    <Ionicons name="checkmark-circle-outline" size={16} color={colors.success} />
+                    <Text style={lumoStyles.redeemSuccessText}>{redeemMessage}</Text>
+                  </View>
+                ) : null}
+                {redeemError ? <Text style={lumoStyles.redeemError}>{redeemError}</Text> : null}
+              </View>
+
               <View style={lumoStyles.sectionHeader}>
                 <Text style={lumoStyles.sectionTitle}>Recent activity</Text>
                 <Text style={lumoStyles.sectionMeta}>LATEST 20</Text>
@@ -313,8 +440,8 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
               <View style={lumoStyles.paymentNotice}>
                 <Ionicons name="lock-closed-outline" size={17} color={colors.accentStrong} />
                 <View style={lumoStyles.paymentCopy}>
-                  <Text style={lumoStyles.paymentTitle}>Coin top-ups are not active</Text>
-                  <Text style={lumoStyles.paymentText}>A payment provider, verified webhooks and refund controls must be connected before Coins can be purchased. No payment is collected in this build.</Text>
+                  <Text style={lumoStyles.paymentTitle}>LUMO Coin Store is being prepared</Text>
+                  <Text style={lumoStyles.paymentText}>Coin packages, their UZS prices and live Payme/Click checkout must be configured before purchases can open. No payment is collected until a provider confirms it on the server.</Text>
                 </View>
               </View>
 
@@ -382,6 +509,20 @@ export default function WalletScreen({ embedded = false, initialSection, onOpenG
                       <Ionicons name="information-circle-outline" size={17} color={colors.muted} />
                     </Pressable>
                   </View>
+                </View>
+              </View>
+
+              <View style={lumoStyles.premiumBenefitCard}>
+                <View style={[lumoStyles.premiumBenefitIcon, { backgroundColor: resolveThemeColor("rgba(216,255,114,0.10)", "backgroundColor") }]}>
+                  <Ionicons name="aperture" size={21} color={colors.accentStrong} />
+                </View>
+                <View style={lumoStyles.premiumBenefitCopy}>
+                  <Text style={lumoStyles.premiumBenefitTitle}>Monthly LUMO Coin bonus</Text>
+                  <Text style={lumoStyles.premiumBenefitText}>
+                    {Number(monetizationSettings?.premium_monthly_coin_bonus ?? 0) > 0
+                      ? `${formatCoinAmount(Number(monetizationSettings?.premium_monthly_coin_bonus))} Coins per renewal are configured; live Premium billing is not enabled yet.`
+                      : 'The monthly Coin bonus amount has not been configured yet.'}
+                  </Text>
                 </View>
               </View>
 
@@ -650,6 +791,20 @@ const styles = StyleSheet.create({
   testRestrictedText: { flex: 1, color: colors.muted, fontSize: 9, lineHeight: 14 },
   testInfoLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 7 },
   testInfoLinkText: { color: colors.muted, fontSize: 9, fontWeight: '700' },
+  redeemCard: { padding: 15, marginTop: 16, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 11 },
+  redeemHeader: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  redeemIcon: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 13, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
+  redeemCopy: { flex: 1, minWidth: 0, gap: 3 },
+  redeemEyebrow: { color: colors.accentStrong, fontSize: 7, fontWeight: '900', letterSpacing: 1.2 },
+  redeemTitle: { color: colors.text, fontSize: 13, fontWeight: '900' },
+  redeemInputRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  redeemInput: { flex: 1, minWidth: 0, minHeight: 43, paddingHorizontal: 11, borderRadius: 10, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border, color: colors.text, fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
+  redeemButton: { minWidth: 78, minHeight: 43, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, borderRadius: 10, backgroundColor: colors.accentStrong },
+  redeemButtonText: { color: colors.bg, fontSize: 10, fontWeight: '900' },
+  redeemDisabled: { opacity: 0.45 },
+  redeemSuccess: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, padding: 9, borderRadius: 9, backgroundColor: colors.surfaceRaised },
+  redeemSuccessText: { flex: 1, color: colors.success, fontSize: 9, lineHeight: 14 },
+  redeemError: { color: colors.danger, fontSize: 9, lineHeight: 14, paddingHorizontal: 2 },
   balanceCard: { padding: 22, borderRadius: 20, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   balanceLabel: { color: colors.muted, fontSize: 8, fontWeight: '900', letterSpacing: 1.6 },
   balanceLoader: { alignSelf: 'flex-start', marginTop: 20, marginBottom: 9 },

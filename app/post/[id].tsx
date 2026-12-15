@@ -11,7 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Alert } from '../../lib/alert';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import PostCard from '../../components/PostCard';

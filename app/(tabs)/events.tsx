@@ -13,13 +13,14 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Avatar from '../../components/Avatar';
 import { useSegments } from 'expo-router';
 import { getAppContentWidth, getEventsLayoutMode } from '../../lib/responsive';
 import { pickImage, uploadImage } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { supabase } from '../../lib/supabase';
+import { getUserFacingError } from '../../lib/user-facing-error';
 import { colors } from '../../lib/theme';
 import type { Database } from '../../lib/database.types';
 import { useThemedStyles, resolveThemeColor } from "../../lib/theme-styles";
@@ -311,7 +312,7 @@ export default function EventsScreen() {
         row.blocker_id === item.id || row.blocked_id === item.id,
       )));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not load Events.';
+      const message = getUserFacingError(error, { context: 'load', operation: 'load events' });
       setErrorMessage(message);
     } finally {
       setLoading(false);
@@ -382,7 +383,7 @@ export default function EventsScreen() {
         setFormCoverUrl('');
       }
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Could not open the photo library.');
+      setErrorMessage(getUserFacingError(error, { context: 'permission', fallback: 'Could not open the photo library. Check photo permissions.', operation: 'choose event cover' }));
     }
   };
 
@@ -461,7 +462,7 @@ export default function EventsScreen() {
       if (uploadedCoverPath) {
         await supabase.storage.from('images').remove([uploadedCoverPath]);
       }
-      setErrorMessage(error instanceof Error ? error.message : 'Event could not be saved.');
+      setErrorMessage(getUserFacingError(error, { context: 'save', operation: 'save event' }));
     } finally {
       setSaving(false);
     }
@@ -486,7 +487,7 @@ export default function EventsScreen() {
       setMenuEventId(null);
       await loadEvents();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Event could not be deleted.');
+      setErrorMessage(getUserFacingError(error, { context: 'delete', operation: 'delete event' }));
     } finally {
       setSaving(false);
     }
@@ -515,7 +516,7 @@ export default function EventsScreen() {
       }
       await loadEvents();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'RSVP could not be updated.');
+      setErrorMessage(getUserFacingError(error, { context: 'save', operation: 'update event RSVP' }));
     } finally {
       setRsvpBusy(null);
     }
@@ -541,7 +542,7 @@ export default function EventsScreen() {
         selected ? current.filter((id) => id !== profileId) : [...current, profileId],
       );
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Personal list could not be updated.');
+      setErrorMessage(getUserFacingError(error, { context: 'save', operation: 'update personal events list' }));
     } finally {
       setSaving(false);
     }
@@ -579,7 +580,7 @@ export default function EventsScreen() {
       }
       setProfileResults([...unique.values()].slice(0, 12));
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'People could not be searched.');
+      setErrorMessage(getUserFacingError(error, { context: 'load', operation: 'search event members' }));
     } finally {
       setSearchingProfiles(false);
     }
@@ -600,7 +601,7 @@ export default function EventsScreen() {
       setMenuEventId(null);
       await loadEvents();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'This person could not be blocked in Events.');
+      setErrorMessage(getUserFacingError(error, { context: 'save', operation: 'block event member' }));
     } finally {
       setSaving(false);
     }
@@ -618,7 +619,7 @@ export default function EventsScreen() {
       if (error) throw error;
       await loadEvents();
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Event block could not be removed.');
+      setErrorMessage(getUserFacingError(error, { context: 'delete', operation: 'unblock event member' }));
     } finally {
       setSaving(false);
     }
@@ -632,7 +633,7 @@ export default function EventsScreen() {
       return;
     }
     void Linking.openURL(url).catch((error) => {
-      setErrorMessage(error instanceof Error ? error.message : 'Could not open the meeting link.');
+      setErrorMessage(getUserFacingError(error, { context: 'generic', fallback: 'Could not open the meeting link.', operation: 'open event meeting link' }));
     });
   };
 

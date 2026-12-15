@@ -5,7 +5,6 @@ import {
   Animated,
   PanResponder,
   Pressable,
-  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -15,13 +14,13 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { Ionicons } from '@expo/vector-icons';
-import MapView, { Callout, Marker, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import * as Location from 'expo-location';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../lib/auth';
 import { supabase } from '../lib/supabase';
-import { colors, radii } from '../lib/theme';
+import { colors, radii, type AppColors, type ThemeId } from '../lib/theme';
 import {
   disableLocationSharing,
   enableLocationSharing,
@@ -29,6 +28,7 @@ import {
 } from '../lib/location-sharing';
 import { useThemedStyles } from "../lib/theme-styles";
 import { usePreferences } from '../lib/preferences';
+import { getUserFacingError } from '../lib/user-facing-error';
 
 type Coordinate = {
   latitude: number;
@@ -42,12 +42,158 @@ type FriendLocation = Coordinate & {
   updated_at: string;
 };
 
-const WORLD_REGION: Region = {
-  latitude: 24,
-  longitude: 8,
-  latitudeDelta: 92,
-  longitudeDelta: 150,
-};
+const CARTO_API_KEY = process.env.EXPO_PUBLIC_CARTO_API_KEY?.trim() ?? '';
+
+function buildNativeMapHtml(theme: ThemeId, palette: AppColors) {
+  const tileStyle = theme === 'light' ? 'light_all' : 'dark_all';
+  const tileUrl = CARTO_API_KEY
+    ? `https://{s}.basemaps.cartocdn.com/${tileStyle}/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(CARTO_API_KEY)}`
+    : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const fallbackUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const usesCarto = Boolean(CARTO_API_KEY);
+
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <style>
+    html, body, #map { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: ${palette.bg}; }
+    .leaflet-container { background: ${palette.bg}; font-family: Arial, sans-serif; }
+    .leaflet-control-attribution { display: none !important; }
+    .leaflet-div-icon.lumo-friend-icon, .leaflet-div-icon.lumo-me-icon { background: transparent; border: 0; }
+    .lumo-friend-marker {
+      position: relative; width: 42px; height: 42px; box-sizing: border-box; border-radius: 50%;
+      overflow: visible; background: ${palette.surface}; border: 2px solid ${palette.success};
+      box-shadow: 0 4px 16px ${palette.overlay}; display: flex; align-items: center; justify-content: center;
+    }
+    .lumo-friend-marker img, .lumo-friend-fallback {
+      width: 38px; height: 38px; border-radius: 50%; object-fit: cover;
+    }
+    .lumo-friend-fallback {
+      display: flex; align-items: center; justify-content: center;
+      color: ${palette.text}; background: ${palette.surface}; font-weight: 800; font-size: 14px;
+    }
+    .lumo-friend-dot {
+      position: absolute; width: 9px; height: 9px; right: -2px; bottom: -1px;
+      border-radius: 50%; background: ${palette.success}; border: 1.5px solid ${palette.bg};
+    }
+    .lumo-me-marker {
+      width: 23px; height: 23px; box-sizing: border-box; border-radius: 50%;
+      background: rgba(224,232,240,.22); border: 1px solid #E0E8F0;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .lumo-me-marker span { width: 9px; height: 9px; border-radius: 50%; background: #E0E8F0; }
+    .leaflet-popup-content-wrapper, .leaflet-popup-tip {
+      color: ${palette.text}; background: ${palette.surface}; border: 1px solid ${palette.border};
+    }
+    .leaflet-popup-content { margin: 10px 12px; font-size: 12px; line-height: 1.45; }
+    .lumo-popup-title { font-weight: 800; }
+    .lumo-popup-subtitle { color: ${palette.muted}; margin-top: 3px; font-size: 10px; }
+  </style>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+  <div id="map"></div>
+  <script>
+    (function () {
+      const primaryUrl = ${JSON.stringify(tileUrl)};
+      const fallbackUrl = ${JSON.stringify(fallbackUrl)};
+      const usesCarto = ${usesCarto ? 'true' : 'false'};
+      const map = L.map('map', {
+        zoomControl: false,
+        attributionControl: false,
+        minZoom: 2,
+        maxZoom: 19,
+        worldCopyJump: true,
+        preferCanvas: true
+      }).setView([24, 8], 2);
+
+      const primaryLayer = L.tileLayer(primaryUrl, {
+        maxZoom: 19,
+        subdomains: 'abcd',
+        updateWhenIdle: true,
+        keepBuffer: 2
+      }).addTo(map);
+
+      if (usesCarto) {
+        let fallbackStarted = false;
+        primaryLayer.on('tileerror', function () {
+          if (fallbackStarted) return;
+          fallbackStarted = true;
+          if (map.hasLayer(primaryLayer)) map.removeLayer(primaryLayer);
+          L.tileLayer(fallbackUrl, { maxZoom: 19, updateWhenIdle: true, keepBuffer: 2 }).addTo(map);
+        });
+      }
+
+      const markerLayer = L.layerGroup().addTo(map);
+      const escapeHtml = function (value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (character) {
+          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character];
+        });
+      };
+
+      window.updateLumoMap = function (data) {
+        markerLayer.clearLayers();
+        if (data && data.myCoordinate) {
+          const ownIcon = L.divIcon({
+            className: 'lumo-me-icon',
+            html: '<div class="lumo-me-marker"><span></span></div>',
+            iconSize: [23, 23],
+            iconAnchor: [11, 11]
+          });
+          L.marker([data.myCoordinate.latitude, data.myCoordinate.longitude], {
+            icon: ownIcon,
+            zIndexOffset: 1000
+          }).addTo(markerLayer).bindPopup(
+            '<div class="lumo-popup-title">You</div><div class="lumo-popup-subtitle">' +
+            (data.sharingEnabled ? 'Sharing your live location' : 'Only visible to you') +
+            '</div>'
+          );
+        }
+
+        const friends = data && Array.isArray(data.friends) ? data.friends : [];
+        friends.forEach(function (friend) {
+          const username = escapeHtml(friend.username || 'user');
+          const avatarUrl = typeof friend.avatar_url === 'string' && /^https?:\/\//i.test(friend.avatar_url)
+            ? friend.avatar_url
+            : '';
+          const avatar = avatarUrl
+            ? '<img src="' + escapeHtml(avatarUrl) + '" alt="" />'
+            : '<span class="lumo-friend-fallback">' + escapeHtml((friend.username || 'U').slice(0, 1).toUpperCase()) + '</span>';
+          const icon = L.divIcon({
+            className: 'lumo-friend-icon',
+            html: '<div class="lumo-friend-marker">' + avatar + '<i class="lumo-friend-dot"></i></div>',
+            iconSize: [42, 42],
+            iconAnchor: [21, 21]
+          });
+          L.marker([friend.latitude, friend.longitude], { icon: icon })
+            .addTo(markerLayer)
+            .bindPopup(
+              '<div class="lumo-popup-title">@' + username + '</div>' +
+              '<div class="lumo-popup-subtitle">' + escapeHtml(friend.updatedLabel || '') + '</div>'
+            );
+        });
+      };
+
+      window.centerLumoMap = function (latitude, longitude, zoom) {
+        map.flyTo([Number(latitude), Number(longitude)], Number(zoom) || 15, { duration: 0.65 });
+      };
+      window.zoomLumoMap = function () { map.zoomIn(1, { animate: true }); };
+      window.worldLumoMap = function () { map.flyTo([24, 8], 2, { duration: 0.65 }); };
+
+      map.whenReady(function () {
+        window.setTimeout(function () {
+          map.invalidateSize();
+          if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage('LUMO_MAP_READY');
+        }, 120);
+      });
+    })();
+  </script>
+</body>
+</html>`;
+}
 
 
 
@@ -63,27 +209,15 @@ function relativeTime(iso: string) {
 
 export default function MapScreen() {
   const lumoStyles = useThemedStyles(styles);
-  const { palette } = usePreferences();
-  const themedMapStyle = useMemo(() => [
-    { elementType: 'geometry', stylers: [{ color: palette.surface }] },
-    { elementType: 'labels.text.fill', stylers: [{ color: palette.muted }] },
-    { elementType: 'labels.text.stroke', stylers: [{ color: palette.bg }] },
-    { featureType: 'administrative', elementType: 'geometry.stroke', stylers: [{ color: palette.border }] },
-    { featureType: 'landscape', elementType: 'geometry', stylers: [{ color: palette.surface }] },
-    { featureType: 'poi', elementType: 'geometry', stylers: [{ color: palette.surfaceRaised }] },
-    { featureType: 'poi', elementType: 'labels.text.fill', stylers: [{ color: palette.muted }] },
-    { featureType: 'road', elementType: 'geometry', stylers: [{ color: palette.surfaceSoft }] },
-    { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: palette.surface }] },
-    { featureType: 'road', elementType: 'labels.text.fill', stylers: [{ color: palette.text }] },
-    { featureType: 'transit', elementType: 'geometry', stylers: [{ color: palette.accentSoft }] },
-    { featureType: 'water', elementType: 'geometry', stylers: [{ color: palette.accentSoft }] },
-    { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: palette.muted }] },
-  ], [palette]);
+  const { palette, theme } = usePreferences();
+  const mapHtml = useMemo(() => buildNativeMapHtml(theme, palette), [theme, palette]);
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const { session } = useAuth();
   const userId = session?.user.id;
-  const mapRef = useRef<MapView>(null);
+  const mapRef = useRef<WebView<{}>>(null);
+  const [mapReady, setMapReady] = useState(false);
+  const pendingMapFocusRef = useRef<{ latitude: number; longitude: number; zoom: number } | null>(null);
   const [friends, setFriends] = useState<FriendLocation[]>([]);
   const [myCoordinate, setMyCoordinate] = useState<Coordinate | null>(null);
   const [sharingEnabled, setSharingEnabled] = useState(false);
@@ -93,9 +227,50 @@ export default function MapScreen() {
   const [search, setSearch] = useState('');
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [panelExpanded, setPanelExpanded] = useState(false);
-  const collapsedPanelHeight = Math.min(320, Math.max(260, windowHeight * 0.34));
+  const collapsedPanelHeight = Math.min(152, Math.max(116, windowHeight * 0.15));
   const expandedPanelHeight = Math.min(620, Math.max(collapsedPanelHeight + 100, windowHeight * 0.7));
   const panelHeight = useRef(new Animated.Value(collapsedPanelHeight)).current;
+
+  const focusMap = useCallback((coordinate: Coordinate, zoom = 15) => {
+    if (!mapReady || !mapRef.current) {
+      pendingMapFocusRef.current = { ...coordinate, zoom };
+      return;
+    }
+
+    pendingMapFocusRef.current = null;
+    mapRef.current.injectJavaScript(
+      'window.centerLumoMap && window.centerLumoMap(' +
+        coordinate.latitude + ',' + coordinate.longitude + ',' + zoom + '); true;',
+    );
+  }, [mapReady]);
+
+  useEffect(() => {
+    if (!mapReady || !pendingMapFocusRef.current) return;
+    const target = pendingMapFocusRef.current;
+    pendingMapFocusRef.current = null;
+    mapRef.current?.injectJavaScript(
+      'window.centerLumoMap && window.centerLumoMap(' +
+        target.latitude + ',' + target.longitude + ',' + target.zoom + '); true;',
+    );
+  }, [mapReady]);
+
+  useEffect(() => {
+    if (!mapReady) return;
+    const payload = JSON.stringify({
+      myCoordinate,
+      sharingEnabled,
+      friends: friends.map((friend) => ({
+        latitude: friend.latitude,
+        longitude: friend.longitude,
+        username: friend.username,
+        avatar_url: friend.avatar_url,
+        updatedLabel: `Updated ${relativeTime(friend.updated_at)}`,
+      })),
+    }).replace(/</g, '\\u003c');
+    mapRef.current?.injectJavaScript(
+      'window.updateLumoMap && window.updateLumoMap(' + payload + '); true;',
+    );
+  }, [friends, mapReady, myCoordinate, sharingEnabled]);
 
   useEffect(() => {
     const animation = Animated.spring(panelHeight, {
@@ -108,14 +283,36 @@ export default function MapScreen() {
     return () => animation.stop();
   }, [collapsedPanelHeight, expandedPanelHeight, panelExpanded, panelHeight]);
 
+  const panelDragStartHeight = useRef(collapsedPanelHeight);
+
   const panelPanResponder = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_, gesture) => Math.abs(gesture.dy) > 6,
+    onMoveShouldSetPanResponder: (_, gesture) =>
+      Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onMoveShouldSetPanResponderCapture: (_, gesture) =>
+      Math.abs(gesture.dy) > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+    onPanResponderGrant: () => {
+      panelHeight.stopAnimation((value) => {
+        panelDragStartHeight.current = value;
+      });
+    },
+    onPanResponderMove: (_, gesture) => {
+      const nextHeight = panelDragStartHeight.current - gesture.dy;
+      panelHeight.setValue(Math.max(
+        collapsedPanelHeight,
+        Math.min(expandedPanelHeight, nextHeight),
+      ));
+    },
     onPanResponderRelease: (_, gesture) => {
-      if (gesture.dy < -24) setPanelExpanded(true);
-      else if (gesture.dy > 24) setPanelExpanded(false);
+      const nextHeight = panelDragStartHeight.current - gesture.dy;
+      setPanelExpanded(nextHeight > (collapsedPanelHeight + expandedPanelHeight) / 2);
+    },
+    onPanResponderTerminate: (_, gesture) => {
+      const nextHeight = panelDragStartHeight.current - gesture.dy;
+      setPanelExpanded(nextHeight > (collapsedPanelHeight + expandedPanelHeight) / 2);
     },
     onPanResponderTerminationRequest: () => false,
-  }), []);
+    onShouldBlockNativeResponder: () => true,
+  }), [collapsedPanelHeight, expandedPanelHeight, panelHeight]);
 
   const loadFriends = useCallback(async () => {
     if (!userId) return;
@@ -173,28 +370,34 @@ export default function MapScreen() {
       const state = await getLocationSharingState(userId);
       setSharingEnabled(Boolean(state?.sharing_enabled));
       if (state) {
-        setMyCoordinate({ latitude: state.latitude, longitude: state.longitude });
+        // The database value is the last shared fix, not proof of the device's current location.
         setLastUpdated(state.updated_at);
       }
 
       const permission = await Location.getForegroundPermissionsAsync();
-      if (permission.granted && !state) {
-        const lastKnown = await Location.getLastKnownPositionAsync();
-        if (lastKnown) {
-          setMyCoordinate({
-            latitude: lastKnown.coords.latitude,
-            longitude: lastKnown.coords.longitude,
+      if (permission.granted) {
+        try {
+          const current = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
           });
+          const coordinate = {
+            latitude: current.coords.latitude,
+            longitude: current.coords.longitude,
+          };
+          setMyCoordinate(coordinate);
+          focusMap(coordinate, 14);
+        } catch {
+          // Keep the world view until a fresh device location is available.
         }
       }
 
       await loadFriends();
     } catch (error) {
-      Alert.alert('Map could not load', error instanceof Error ? error.message : 'Please try again.');
+      Alert.alert('Map could not load', getUserFacingError(error, { context: 'load', operation: 'load map' }));
     } finally {
       setLoading(false);
     }
-  }, [loadFriends, userId]);
+  }, [focusMap, loadFriends, userId]);
 
   useEffect(() => {
     void loadScreen();
@@ -243,13 +446,9 @@ export default function MapScreen() {
         longitude: location.coords.longitude,
       };
       setMyCoordinate(coordinate);
-      mapRef.current?.animateToRegion({
-        ...coordinate,
-        latitudeDelta: 0.025,
-        longitudeDelta: 0.025,
-      }, 650);
+      focusMap(coordinate, 15);
     } catch (error) {
-      Alert.alert('Your location', error instanceof Error ? error.message : 'Could not get your location.');
+      Alert.alert('Your location', getUserFacingError(error, { context: 'permission', fallback: 'Could not get your location. Check location permissions.', operation: 'get current location' }));
     } finally {
       setLocating(false);
     }
@@ -269,11 +468,7 @@ export default function MapScreen() {
         setMyCoordinate(coordinate);
         setLastUpdated(new Date().toISOString());
         setSharingEnabled(true);
-        mapRef.current?.animateToRegion({
-          ...coordinate,
-          latitudeDelta: 0.04,
-          longitudeDelta: 0.04,
-        }, 650);
+        focusMap(coordinate, 14);
       } else {
         await disableLocationSharing(userId);
         setSharingEnabled(false);
@@ -281,76 +476,40 @@ export default function MapScreen() {
     } catch (error) {
       Alert.alert(
         nextValue ? 'Could not enable location sharing' : 'Could not turn off Ghost Mode',
-        error instanceof Error ? error.message : 'Please try again.',
+        getUserFacingError(error, { context: 'save', operation: 'update location sharing' }),
       );
     } finally {
       setSaving(false);
     }
   };
 
-  const mapRegion = myCoordinate
-    ? { ...myCoordinate, latitudeDelta: 0.06, longitudeDelta: 0.06 }
-    : WORLD_REGION;
-
   return (
     <View style={lumoStyles.screen}>
-      <MapView
+      <WebView<{}>
+        key={theme}
         ref={mapRef}
+        source={{ html: mapHtml, baseUrl: 'https://lumo.local' }}
+        originWhitelist={['*']}
+        javaScriptEnabled
+        domStorageEnabled
+        scrollEnabled={false}
+        bounces={false}
+        overScrollMode="never"
+        onLoadStart={() => setMapReady(false)}
+        onMessage={(event: WebViewMessageEvent) => {
+          if (event.nativeEvent.data === 'LUMO_MAP_READY') setMapReady(true);
+        }}
         style={StyleSheet.absoluteFill}
-        initialRegion={mapRegion}
-        provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined}
-        customMapStyle={themedMapStyle}
-        showsCompass={false}
-        showsScale={false}
-        showsUserLocation={false}
-        toolbarEnabled={false}
-        rotateEnabled
-        pitchEnabled={false}
-        loadingEnabled
-        loadingBackgroundColor={colors.bg}
-        loadingIndicatorColor={colors.accent}
+      />
+      <Text
+        pointerEvents="none"
+        style={[
+          lumoStyles.mapAttribution,
+          { bottom: (panelExpanded ? expandedPanelHeight : collapsedPanelHeight) + 8 },
+        ]}
       >
-        {myCoordinate ? (
-          <Marker coordinate={myCoordinate} tracksViewChanges={false} zIndex={10}>
-            <View style={lumoStyles.myMarker}>
-              <View style={lumoStyles.myMarkerCore} />
-            </View>
-            <Callout>
-              <View style={lumoStyles.callout}>
-                <Text style={lumoStyles.calloutTitle}>You</Text>
-                <Text style={lumoStyles.calloutSubtitle}>
-                  {sharingEnabled ? 'Sharing your live location' : 'Only visible to you'}
-                </Text>
-              </View>
-            </Callout>
-          </Marker>
-        ) : null}
-
-        {friends.map((friend) => (
-          <Marker
-            key={friend.id}
-            coordinate={{ latitude: friend.latitude, longitude: friend.longitude }}
-            tracksViewChanges={false}
-          >
-            <View style={lumoStyles.friendMarker}>
-              {friend.avatar_url ? (
-                <Image source={{ uri: friend.avatar_url }} style={lumoStyles.friendMarkerImage} contentFit="cover" />
-              ) : (
-                <View style={lumoStyles.friendMarkerFallback}>
-                  <Ionicons name="person" size={17} color={colors.text} />
-                </View>
-              )}
-              <View style={lumoStyles.friendMarkerDot} />
-            </View>
-            <Callout>
-              <View style={lumoStyles.callout}>
-                <Text style={lumoStyles.calloutTitle}>@{friend.username}</Text>
-                <Text style={lumoStyles.calloutSubtitle}>Updated {relativeTime(friend.updated_at)}</Text>
-              </View>
-            </Callout>
-          </Marker>
-        ))}
-      </MapView>
+        {CARTO_API_KEY ? '© OpenStreetMap contributors · CARTO' : '© OpenStreetMap contributors'}
+      </Text>
 
       <View style={[lumoStyles.topOverlay, { paddingTop: Math.max(insets.top, 14) + 8 }]}>
         <View style={lumoStyles.topRow}>
@@ -387,16 +546,20 @@ export default function MapScreen() {
         <Pressable style={lumoStyles.mapControlButton} onPress={() => void centerOnMe()} accessibilityRole="button" accessibilityLabel="Center on my location">
           {locating ? <ActivityIndicator color={colors.text} size="small" /> : <Ionicons name="locate-outline" size={21} color={colors.text} />}
         </Pressable>
-        <Pressable style={lumoStyles.mapControlButton} onPress={() => mapRef.current?.animateCamera({ zoom: 15 }, { duration: 350 })} accessibilityRole="button" accessibilityLabel="Zoom in">
+        <Pressable style={lumoStyles.mapControlButton} onPress={() => mapRef.current?.injectJavaScript('window.zoomLumoMap && window.zoomLumoMap(); true;')} accessibilityRole="button" accessibilityLabel="Zoom in">
           <Ionicons name="add" size={22} color={colors.text} />
         </Pressable>
-        <Pressable style={lumoStyles.mapControlButton} onPress={() => mapRef.current?.animateCamera({ zoom: 4 }, { duration: 350 })} accessibilityRole="button" accessibilityLabel="Zoom out to world">
+        <Pressable style={lumoStyles.mapControlButton} onPress={() => mapRef.current?.injectJavaScript('window.worldLumoMap && window.worldLumoMap(); true;')} accessibilityRole="button" accessibilityLabel="Zoom out to world">
           <Ionicons name="globe-outline" size={19} color={colors.text} />
         </Pressable>
       </View>
 
-      <Animated.View style={[lumoStyles.bottomPanel, { height: panelHeight, paddingBottom: Math.max(insets.bottom, 12) + 76 }]}>
-        <View style={lumoStyles.handleTouchArea} {...panelPanResponder.panHandlers}>
+      <Animated.View style={[lumoStyles.bottomPanel, { height: panelHeight, paddingBottom: Math.max(insets.bottom, 12) + (panelExpanded ? 76 : 8) }]}>
+        <View
+          style={lumoStyles.handleTouchArea}
+          {...panelPanResponder.panHandlers}
+          collapsable={false}
+        >
           <Pressable
             onPress={() => setPanelExpanded((current) => !current)}
             style={lumoStyles.handleButton}
@@ -408,7 +571,7 @@ export default function MapScreen() {
           </Pressable>
         </View>
 
-        <View style={lumoStyles.panelHeader}>
+        <View style={[lumoStyles.panelHeader, !panelExpanded && lumoStyles.panelHeaderCollapsed]}>
           <View style={lumoStyles.panelHeadingCopy}>
             <Text style={lumoStyles.panelEyebrow}>YOUR CIRCLE</Text>
             <Text style={lumoStyles.panelTitle}>Following on map <Text style={lumoStyles.countText}>{friends.length}</Text></Text>
@@ -418,7 +581,7 @@ export default function MapScreen() {
           </Pressable>
         </View>
 
-        <View style={lumoStyles.privacyRow}>
+        {panelExpanded && <View style={lumoStyles.privacyRow}>
           <View style={lumoStyles.privacyIcon}>
             <Ionicons name={sharingEnabled ? 'navigate' : 'eye-off-outline'} size={19} color={colors.text} />
           </View>
@@ -441,7 +604,7 @@ export default function MapScreen() {
               accessibilityLabel="Location sharing"
             />
           )}
-        </View>
+        </View>}
 
         {panelExpanded ? (
           <>
@@ -460,12 +623,7 @@ export default function MapScreen() {
                   <Pressable
                     key={friend.id}
                     style={lumoStyles.friendItem}
-                    onPress={() => mapRef.current?.animateToRegion({
-                      latitude: friend.latitude,
-                      longitude: friend.longitude,
-                      latitudeDelta: 0.025,
-                      longitudeDelta: 0.025,
-                    }, 550)}
+                    onPress={() => focusMap({ latitude: friend.latitude, longitude: friend.longitude }, 15)}
                   >
                     {friend.avatar_url ? (
                       <Image source={{ uri: friend.avatar_url }} style={lumoStyles.friendAvatar} contentFit="cover" />
@@ -520,12 +678,14 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, color: colors.text, fontSize: 14, paddingVertical: 0 },
   mapControls: { position: 'absolute', right: 15, top: '42%', gap: 9 },
   mapControlButton: { width: 44, height: 44, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(18, 22, 28, 0.96)', borderWidth: 1, borderColor: colors.glassBorder },
-  bottomPanel: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(12, 16, 22, 0.98)', borderTopLeftRadius: 25, borderTopRightRadius: 25, borderTopWidth: 1, borderColor: colors.glassBorder, paddingHorizontal: 18, paddingTop: 8, overflow: 'hidden' },
-  handleTouchArea: { height: 34, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginBottom: 5 },
-  handleButton: { width: 104, height: 34, alignItems: 'center', justifyContent: 'center' },
+  mapAttribution: { position: 'absolute', left: 12, zIndex: 10, elevation: 10, paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6, overflow: 'hidden', backgroundColor: 'rgba(9, 12, 18, 0.76)', color: colors.muted, fontSize: 9 },
+  bottomPanel: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 20, elevation: 20, backgroundColor: 'rgba(12, 16, 22, 0.98)', borderTopLeftRadius: 25, borderTopRightRadius: 25, borderTopWidth: 1, borderColor: colors.glassBorder, paddingHorizontal: 18, paddingTop: 8, overflow: 'hidden' },
+  handleTouchArea: { height: 36, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', marginBottom: 3, zIndex: 21, elevation: 21 },
+  handleButton: { width: 120, height: 36, alignItems: 'center', justifyContent: 'center' },
   panelHandle: { alignSelf: 'center', width: 50, height: 5, borderRadius: 3, backgroundColor: '#778390' },
   panelHeadingCopy: { flex: 1, minWidth: 0, gap: 2 },
   panelHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 13 },
+  panelHeaderCollapsed: { marginBottom: 0 },
   panelEyebrow: { color: colors.muted, fontSize: 9, letterSpacing: 1.8, fontWeight: '800' },
   panelTitle: { color: colors.text, fontSize: 17, fontWeight: '800', marginTop: 4 },
   countText: { color: colors.muted, fontSize: 13, fontWeight: '700' },

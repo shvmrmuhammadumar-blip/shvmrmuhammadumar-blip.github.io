@@ -12,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import Avatar from '../../components/Avatar';
 import { Alert } from '../../lib/alert';
 import { useAuth } from '../../lib/auth';

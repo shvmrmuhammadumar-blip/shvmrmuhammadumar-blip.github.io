@@ -1,7 +1,8 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
-import { Ionicons } from "@expo/vector-icons";
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
+import { getImagePickerQuality } from "../../../lib/media-settings";
 import {
   ActivityIndicator,
   Alert,
@@ -241,7 +242,7 @@ export default function OfficialCatalogManagerScreen() {
       mediaTypes: ["images"],
       allowsMultipleSelection: true,
       selectionLimit: remaining,
-      quality: 0.9,
+      quality: await getImagePickerQuality(0.9),
     });
 
     if (result.canceled) return;

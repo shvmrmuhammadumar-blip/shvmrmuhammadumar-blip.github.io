@@ -7,7 +7,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter, useSegments } from 'expo-router';
 import { colors } from '../lib/theme';
 import { usePreferences } from '../lib/preferences';
@@ -56,7 +56,10 @@ export function LumoModulePage({
     >
       <View style={lumoStyles.maxWidth}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace('/profile' as never);
+          }}
           style={[lumoStyles.backButton, { backgroundColor: palette.surface, borderColor: palette.border }]}
           accessibilityRole="button"
           accessibilityLabel="Go back"

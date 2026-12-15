@@ -14,6 +14,7 @@ type AnalyticsData = {
   posts: number;
   followers: number;
   likes: number;
+  comments: number;
   postOpens: number;
   storyOpens: number;
   uniqueViewers: number;
@@ -58,6 +59,7 @@ export default function StudioAnalyticsScreen() {
     posts: 0,
     followers: 0,
     likes: 0,
+    comments: 0,
     postOpens: 0,
     storyOpens: 0,
     uniqueViewers: 0,
@@ -79,21 +81,26 @@ export default function StudioAnalyticsScreen() {
     const likesQuery = supabase.from('likes')
       .select('post_id, posts!inner(user_id)', { count: 'exact', head: true })
       .eq('posts.user_id', userId);
+    const commentsQuery = supabase.from('comments')
+      .select('post_id, posts!inner(user_id)', { count: 'exact', head: true })
+      .eq('posts.user_id', userId);
 
     if (since) {
       postsQuery.gte('created_at', since);
       followersQuery.gte('created_at', since);
       likesQuery.gte('created_at', since);
+      commentsQuery.gte('created_at', since);
     }
 
-    const [postsResult, followersResult, likesResult, events] = await Promise.all([
+    const [postsResult, followersResult, likesResult, commentsResult, events] = await Promise.all([
       postsQuery,
       followersQuery,
       likesQuery,
+      commentsQuery,
       loadCreatorContentEvents(userId, since),
     ]);
 
-    for (const result of [postsResult, followersResult, likesResult]) {
+    for (const result of [postsResult, followersResult, likesResult, commentsResult]) {
       if (result.error) throw result.error;
     }
 
@@ -113,6 +120,7 @@ export default function StudioAnalyticsScreen() {
       posts: postsResult.count ?? 0,
       followers: followersResult.count ?? 0,
       likes: likesResult.count ?? 0,
+      comments: commentsResult.count ?? 0,
       postOpens: events.filter((event) => event.content_type === 'post').length,
       storyOpens: events.filter((event) => event.content_type === 'story').length,
       uniqueViewers,
@@ -161,7 +169,7 @@ export default function StudioAnalyticsScreen() {
         <StudioMetric label="Content opens" value={formatStudioNumber(totalOpens)} icon="eye-outline" note="Post + story opens" />
         <StudioMetric label="Unique viewers" value={formatStudioNumber(data.uniqueViewers)} icon="people-outline" note="Distinct accounts" />
         <StudioMetric label={period === 'all' ? 'Followers' : 'New followers'} value={formatStudioNumber(data.followers)} icon="person-add-outline" />
-        <StudioMetric label="Likes received" value={formatStudioNumber(data.likes)} icon="heart-outline" />
+        <StudioMetric label="Engagements" value={formatStudioNumber(data.likes + data.comments)} icon="heart-outline" note="Likes + comments received" />
       </View>
 
       <StudioPanel style={lumoStyles.chartPanel}>
@@ -199,6 +207,14 @@ export default function StudioAnalyticsScreen() {
         <View style={lumoStyles.breakdownRow}>
           <View style={lumoStyles.breakdownLabel}><View style={lumoStyles.storyDot} /><Text style={lumoStyles.breakdownText}>Story opens</Text></View>
           <Text style={lumoStyles.breakdownValue}>{formatStudioNumber(data.storyOpens)}</Text>
+        </View>
+        <View style={lumoStyles.breakdownRow}>
+          <View style={lumoStyles.breakdownLabel}><View style={lumoStyles.postDot} /><Text style={lumoStyles.breakdownText}>Likes received</Text></View>
+          <Text style={lumoStyles.breakdownValue}>{formatStudioNumber(data.likes)}</Text>
+        </View>
+        <View style={lumoStyles.breakdownRow}>
+          <View style={lumoStyles.breakdownLabel}><View style={lumoStyles.storyDot} /><Text style={lumoStyles.breakdownText}>Comments received</Text></View>
+          <Text style={lumoStyles.breakdownValue}>{formatStudioNumber(data.comments)}</Text>
         </View>
         <View style={lumoStyles.divider} />
         <View style={lumoStyles.breakdownRow}>

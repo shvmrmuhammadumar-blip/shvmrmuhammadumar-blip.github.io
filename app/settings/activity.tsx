@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAuth } from '../../lib/auth';
 import { colors } from '../../lib/theme';
 import { supabase } from '../../lib/supabase';

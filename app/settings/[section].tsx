@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -6,6 +7,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -19,7 +21,58 @@ import type { Locale } from '../../lib/preferences';
 import { t } from '../../lib/localization';
 import { settingsSections } from '../../lib/settingsCatalog';
 import { supabase } from '../../lib/supabase';
+import { assertPasswordNotLeaked, PasswordSecurityError } from '../../lib/password-security';
 import { useThemedStyles } from "../../lib/theme-styles";
+import StoryContentSettings from "../../components/StoryContentSettings";
+import HelpLegalSettings from "../../components/HelpLegalSettings";
+import DataStorageSettings from "../../components/DataStorageSettings";
+
+type NotificationPreferenceKey =
+  | 'in_app_alerts_enabled'
+  | 'likes_enabled'
+  | 'comments_enabled'
+  | 'follows_enabled';
+
+type NotificationPreferences = Record<NotificationPreferenceKey, boolean>;
+
+const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  in_app_alerts_enabled: true,
+  likes_enabled: true,
+  comments_enabled: true,
+  follows_enabled: true,
+};
+
+type MessagingPreferences = {
+  who_can_message_me: 'everyone' | 'followers' | 'following' | 'mutuals' | 'nobody';
+  typing_indicators_enabled: boolean;
+  read_receipts_enabled: boolean;
+  media_download_policy: 'always' | 'wifi_only' | 'manual';
+  link_previews_enabled: boolean;
+};
+
+type MessagingPreferenceKey = keyof MessagingPreferences;
+
+const DEFAULT_MESSAGING_PREFERENCES: MessagingPreferences = {
+  who_can_message_me: 'everyone',
+  typing_indicators_enabled: true,
+  read_receipts_enabled: true,
+  media_download_policy: 'always',
+  link_previews_enabled: true,
+};
+
+const MESSAGE_ACCESS_OPTIONS = [
+  { value: 'everyone', label: 'Everyone' },
+  { value: 'followers', label: 'Followers' },
+  { value: 'following', label: 'Following' },
+  { value: 'mutuals', label: 'Mutuals' },
+  { value: 'nobody', label: 'No one' },
+] as const;
+
+const MEDIA_DOWNLOAD_OPTIONS = [
+  { value: 'always', label: 'Always' },
+  { value: 'wifi_only', label: 'Wi-Fi only' },
+  { value: 'manual', label: 'Manual' },
+] as const;
 
 function getErrorMessage(error: unknown) {
   if (
@@ -48,6 +101,152 @@ export default function SettingsSectionScreen() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [notificationPreferences, setNotificationPreferences] =
+    useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
+  const [notificationPreferencesLoading, setNotificationPreferencesLoading] =
+    useState(false);
+  const [savingNotificationPreference, setSavingNotificationPreference] =
+    useState<NotificationPreferenceKey | null>(null);
+  const [messagingPreferences, setMessagingPreferences] =
+    useState<MessagingPreferences>(DEFAULT_MESSAGING_PREFERENCES);
+  const [messagingPreferencesLoading, setMessagingPreferencesLoading] =
+    useState(false);
+  const [savingMessagingPreference, setSavingMessagingPreference] =
+    useState<MessagingPreferenceKey | null>(null);
+
+  useEffect(() => {
+    if (sectionId !== 'notifications' || !session?.user.id) return;
+
+    let active = true;
+    setNotificationPreferencesLoading(true);
+
+    void (async () => {
+      const { data, error } = await (supabase as any)
+        .from('notification_preferences')
+        .select('in_app_alerts_enabled, likes_enabled, comments_enabled, follows_enabled')
+        .eq('user_id', session.user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!active) return;
+
+      setNotificationPreferences({
+        in_app_alerts_enabled: data?.in_app_alerts_enabled ?? true,
+        likes_enabled: data?.likes_enabled ?? true,
+        comments_enabled: data?.comments_enabled ?? true,
+        follows_enabled: data?.follows_enabled ?? true,
+      });
+    })()
+      .catch((error) => {
+        if (active) {
+          Alert.alert(
+            'Could not load notification settings',
+            getErrorMessage(error),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setNotificationPreferencesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sectionId, session?.user.id]);
+
+  const saveNotificationPreference = async (
+    key: NotificationPreferenceKey,
+    value: boolean,
+  ) => {
+    if (!session?.user.id || savingNotificationPreference) return;
+
+    const previous = notificationPreferences;
+    const next = { ...previous, [key]: value };
+    setNotificationPreferences(next);
+    setSavingNotificationPreference(key);
+
+    try {
+      const { error } = await (supabase as any)
+        .from('notification_preferences')
+        .upsert(
+          { user_id: session.user.id, ...next },
+          { onConflict: 'user_id' },
+        );
+
+      if (error) throw error;
+    } catch (error) {
+      setNotificationPreferences(previous);
+      Alert.alert('Could not save notification settings', getErrorMessage(error));
+    } finally {
+      setSavingNotificationPreference(null);
+    }
+  };
+
+  useEffect(() => {
+    if (sectionId !== 'messaging' || !session?.user.id) return;
+
+    let active = true;
+    setMessagingPreferencesLoading(true);
+
+    void (async () => {
+      const { data, error } = await (supabase as any)
+        .from('messaging_preferences')
+        .select('who_can_message_me, typing_indicators_enabled, read_receipts_enabled, media_download_policy, link_previews_enabled')
+        .eq('user_id', session.user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!active) return;
+
+      setMessagingPreferences({
+        who_can_message_me: data?.who_can_message_me ?? 'everyone',
+        typing_indicators_enabled: data?.typing_indicators_enabled ?? true,
+        read_receipts_enabled: data?.read_receipts_enabled ?? true,
+        media_download_policy: data?.media_download_policy ?? 'always',
+        link_previews_enabled: data?.link_previews_enabled ?? true,
+      });
+    })()
+      .catch((error) => {
+        if (active) {
+          Alert.alert('Could not load messaging settings', getErrorMessage(error));
+        }
+      })
+      .finally(() => {
+        if (active) setMessagingPreferencesLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [sectionId, session?.user.id]);
+
+  const saveMessagingPreference = async (
+    key: MessagingPreferenceKey,
+    value: MessagingPreferences[MessagingPreferenceKey],
+  ) => {
+    if (!session?.user.id || savingMessagingPreference) return;
+
+    const previous = messagingPreferences;
+    const next = { ...previous, [key]: value } as MessagingPreferences;
+    setMessagingPreferences(next);
+    setSavingMessagingPreference(key);
+
+    try {
+      const { error } = await (supabase as any)
+        .from('messaging_preferences')
+        .upsert(
+          { user_id: session.user.id, ...next, updated_at: new Date().toISOString() },
+          { onConflict: 'user_id' },
+        );
+
+      if (error) throw error;
+    } catch (error) {
+      setMessagingPreferences(previous);
+      Alert.alert('Could not save messaging settings', getErrorMessage(error));
+    } finally {
+      setSavingMessagingPreference(null);
+    }
+  };
 
   const changeEmail = async () => {
     const nextEmail = email.trim().toLowerCase();
@@ -88,13 +287,15 @@ export default function SettingsSectionScreen() {
 
     setBusy(true);
     try {
+      await assertPasswordNotLeaked(password);
       const { error } = await supabase.auth.updateUser({ password });
       if (error) throw error;
       setPassword('');
       setConfirmPassword('');
       Alert.alert('Password updated', 'Your new password is now active.');
     } catch (error) {
-      Alert.alert('Could not update password', getErrorMessage(error));
+      const message = error instanceof PasswordSecurityError ? error.message : getErrorMessage(error);
+      Alert.alert('Could not update password', message);
     } finally {
       setBusy(false);
     }
@@ -119,16 +320,49 @@ export default function SettingsSectionScreen() {
       style={[lumoStyles.screen, { backgroundColor: palette.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Stack.Screen options={{ title: t(locale, section.title), headerStyle: { backgroundColor: palette.bg }, headerTintColor: palette.text, headerTitleStyle: { color: palette.text } }} />
+      <Stack.Screen
+        options={{
+          title: t(locale, section.title),
+          headerStyle: { backgroundColor: palette.bg },
+          headerTintColor: palette.text,
+          headerTitleStyle: { color: palette.text, fontSize: 16, fontWeight: '800' },
+          headerShadowVisible: false,
+          headerBackVisible: false,
+          headerLeft: () => (
+            <Pressable
+              onPress={() => {
+                if (router.canGoBack()) {
+                  router.back();
+                } else {
+                  router.replace('/settings');
+                }
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t(locale, 'Go back')}
+              style={{
+                width: 40,
+                height: 40,
+                marginLeft: 4,
+                marginRight: 12,
+                borderRadius: 20,
+                borderWidth: 1,
+                borderColor: palette.border,
+                backgroundColor: palette.surfaceRaised,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="chevron-back" size={23} color={palette.text} />
+            </Pressable>
+          ),
+        }}
+      />
       <ScrollView
         contentContainerStyle={lumoStyles.content}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Text style={[lumoStyles.kicker, { color: palette.accent }]}>{t(locale, 'Settings').toUpperCase()} / {t(locale, section.title).toUpperCase()}</Text>
-        <Text style={[lumoStyles.title, { color: palette.text }]}>{t(locale, section.title)}</Text>
-        <Text style={[lumoStyles.description, { color: palette.muted }]}>{section.description}</Text>
-
         {section.id === 'appearance' ? (
           <View style={lumoStyles.preferenceSection}>
             <Text style={[lumoStyles.preferenceHeading, { color: palette.text }]}>{t(locale, 'Choose a color theme')}</Text>
@@ -209,6 +443,162 @@ export default function SettingsSectionScreen() {
                 </Pressable>
               );
             })}
+          </View>
+        ) : section.id === 'notifications' ? (
+          <View style={lumoStyles.formCard}>
+            <Text style={lumoStyles.formTitle}>{t(locale, 'In-app notifications')}</Text>
+
+            {notificationPreferencesLoading ? (
+              <View style={lumoStyles.preferenceLoading}>
+                <ActivityIndicator color={palette.accent} />
+              </View>
+            ) : (
+              <>
+                <NotificationToggle
+                  title={t(locale, 'Instant activity banners')}
+                  description={t(locale, 'Show a banner when new activity arrives while LUMO is open.')}
+                  value={notificationPreferences.in_app_alerts_enabled}
+                  disabled={savingNotificationPreference !== null}
+                  onValueChange={(value) =>
+                    void saveNotificationPreference('in_app_alerts_enabled', value)
+                  }
+                />
+
+                <Text style={lumoStyles.notificationGroupTitle}>
+                  {t(locale, 'Activity types')}
+                </Text>
+
+                <NotificationToggle
+                  title={t(locale, 'Likes')}
+                  description={t(locale, 'When someone likes one of your posts.')}
+                  value={notificationPreferences.likes_enabled}
+                  disabled={savingNotificationPreference !== null}
+                  onValueChange={(value) =>
+                    void saveNotificationPreference('likes_enabled', value)
+                  }
+                />
+
+                <NotificationToggle
+                  title={t(locale, 'Comments')}
+                  description={t(locale, 'When someone comments on one of your posts.')}
+                  value={notificationPreferences.comments_enabled}
+                  disabled={savingNotificationPreference !== null}
+                  onValueChange={(value) =>
+                    void saveNotificationPreference('comments_enabled', value)
+                  }
+                />
+
+                <NotificationToggle
+                  title={t(locale, 'New followers')}
+                  description={t(locale, 'When someone follows your account.')}
+                  value={notificationPreferences.follows_enabled}
+                  disabled={savingNotificationPreference !== null}
+                  onValueChange={(value) =>
+                    void saveNotificationPreference('follows_enabled', value)
+                  }
+                />
+
+                {savingNotificationPreference ? (
+                  <View style={lumoStyles.preferenceSaving}>
+                    <ActivityIndicator size="small" color={palette.accent} />
+                    <Text style={lumoStyles.preferenceHint}>{t(locale, 'Saving')}</Text>
+                  </View>
+                ) : null}
+              </>
+            )}
+          </View>
+        ) : section.id === 'messaging' ? (
+          <View style={lumoStyles.messagingScreen}>
+            {messagingPreferencesLoading ? (
+              <View style={[lumoStyles.messagingPanel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <ActivityIndicator color={palette.accent} />
+              </View>
+            ) : (
+              <>
+                <View style={[lumoStyles.messagingPanel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                  <View style={lumoStyles.messagingPanelHeader}>
+                    <View style={[lumoStyles.messagingPanelIcon, { backgroundColor: palette.surfaceRaised, borderColor: palette.border }]}>
+                      <Ionicons name="shield-checkmark-outline" size={19} color={palette.accent} />
+                    </View>
+                    <Text style={[lumoStyles.messagingPanelTitle, { color: palette.text }]}>{t(locale, 'Privacy')}</Text>
+                  </View>
+
+                  <MessagingChoice
+                    title={t(locale, 'Who can message me')}
+                    description={t(locale, 'New conversations from people outside this group arrive as message requests.')}
+                    value={messagingPreferences.who_can_message_me}
+                    options={MESSAGE_ACCESS_OPTIONS.map((option) => ({
+                      value: option.value,
+                      label: t(locale, option.label),
+                    }))}
+                    disabled={savingMessagingPreference !== null}
+                    onValueChange={(value) =>
+                      void saveMessagingPreference('who_can_message_me', value as MessagingPreferences['who_can_message_me'])
+                    }
+                  />
+
+                  <NotificationToggle
+                    title={t(locale, 'Typing indicators')}
+                    description={t(locale, 'Let people in a chat see when you are typing.')}
+                    value={messagingPreferences.typing_indicators_enabled}
+                    disabled={savingMessagingPreference !== null}
+                    onValueChange={(value) =>
+                      void saveMessagingPreference('typing_indicators_enabled', value)
+                    }
+                  />
+
+                  <NotificationToggle
+                    title={t(locale, 'Read receipts')}
+                    description={t(locale, 'Share when you have read a message.')}
+                    value={messagingPreferences.read_receipts_enabled}
+                    disabled={savingMessagingPreference !== null}
+                    onValueChange={(value) =>
+                      void saveMessagingPreference('read_receipts_enabled', value)
+                    }
+                  />
+                </View>
+
+                <View style={[lumoStyles.messagingPanel, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                  <View style={lumoStyles.messagingPanelHeader}>
+                    <View style={[lumoStyles.messagingPanelIcon, { backgroundColor: palette.surfaceRaised, borderColor: palette.border }]}>
+                      <Ionicons name="cloud-download-outline" size={19} color={palette.accent} />
+                    </View>
+                    <Text style={[lumoStyles.messagingPanelTitle, { color: palette.text }]}>{t(locale, 'Media and links')}</Text>
+                  </View>
+
+                  <MessagingChoice
+                    title={t(locale, 'Automatic media downloads')}
+                    description={t(locale, 'Choose when photos, videos, and audio attachments are loaded.')}
+                    value={messagingPreferences.media_download_policy}
+                    options={MEDIA_DOWNLOAD_OPTIONS.map((option) => ({
+                      value: option.value,
+                      label: t(locale, option.label),
+                    }))}
+                    disabled={savingMessagingPreference !== null}
+                    onValueChange={(value) =>
+                      void saveMessagingPreference('media_download_policy', value as MessagingPreferences['media_download_policy'])
+                    }
+                  />
+
+                  <NotificationToggle
+                    title={t(locale, 'Link previews')}
+                    description={t(locale, 'Show a compact preview for links shared in chat.')}
+                    value={messagingPreferences.link_previews_enabled}
+                    disabled={savingMessagingPreference !== null}
+                    onValueChange={(value) =>
+                      void saveMessagingPreference('link_previews_enabled', value)
+                    }
+                  />
+                </View>
+              </>
+            )}
+
+            {savingMessagingPreference ? (
+              <View style={lumoStyles.preferenceSaving}>
+                <ActivityIndicator size="small" color={palette.accent} />
+                <Text style={lumoStyles.preferenceHint}>{t(locale, 'Saving')}</Text>
+              </View>
+            ) : null}
           </View>
         ) : section.id === 'account' ? (
           <>
@@ -304,6 +694,15 @@ export default function SettingsSectionScreen() {
               />
             </View>
           </>
+        ) : section.id === 'stories' ? (
+          <StoryContentSettings
+            userId={session!.user.id}
+            onOpenArchive={() => router.push('/story/archive' as any)}
+          />
+        ) : section.id === 'help' ? (
+          <HelpLegalSettings userId={session?.user.id ?? ''} />
+        ) : section.id === 'data' ? (
+          <DataStorageSettings userId={session?.user.id ?? ''} />
         ) : (
           <View style={lumoStyles.unavailableNotice}>
             <Text style={lumoStyles.noticeHeading}>Not available yet</Text>
@@ -314,29 +713,56 @@ export default function SettingsSectionScreen() {
           </View>
         )}
 
-        {section.id !== 'appearance' && section.id !== 'language' ? (
+        {section.id !== 'appearance' && section.id !== 'language' && section.id !== 'notifications' && section.id !== 'messaging' && section.id !== 'stories' && section.id !== 'help' && section.id !== 'data' ? (
           <>
             <Text style={lumoStyles.listHeading}>
               {section.id === 'account' || section.id === 'security'
                 ? 'CAPABILITIES'
-                : 'OPTIONS'}
+                : section.id === 'stories'
+                  ? 'STORY CONTROLS'
+                  : 'OPTIONS'}
             </Text>
-            {section.items.map((item) => (
-          <View key={item.title} style={lumoStyles.itemRow}>
-            <View style={lumoStyles.itemCopy}>
-              <Text style={lumoStyles.itemTitle}>{item.title}</Text>
-              <Text style={lumoStyles.itemDescription}>{item.description}</Text>
+            <View style={[lumoStyles.itemListCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+              {section.items.map((item, index) => (
+                <View
+                  key={item.title}
+                  style={[
+                    lumoStyles.itemRow,
+                    index === section.items.length - 1 && lumoStyles.itemRowLast,
+                  ]}
+                >
+                  <View style={[lumoStyles.itemIcon, { backgroundColor: palette.surfaceRaised, borderColor: palette.border }]}>
+                    <Ionicons
+                      name="options-outline"
+                      size={17}
+                      color={palette.accent}
+                    />
+                  </View>
+                  <View style={lumoStyles.itemCopy}>
+                    <Text style={[lumoStyles.itemTitle, { color: palette.text }]}>{item.title}</Text>
+                    <Text style={[lumoStyles.itemDescription, { color: palette.muted }]}>{item.description}</Text>
+                  </View>
+                  <View
+                    style={[
+                      lumoStyles.availabilityPill,
+                      {
+                        backgroundColor: palette.surfaceRaised,
+                        borderColor: item.available ? palette.accent : palette.border,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name={item.available ? 'checkmark-circle-outline' : 'lock-closed-outline'}
+                      size={11}
+                      color={item.available ? palette.accent : palette.muted}
+                    />
+                    <Text style={[lumoStyles.availability, { color: item.available ? palette.accent : palette.muted }]}>
+                      {item.available ? 'READY' : 'UNAVAILABLE'}
+                    </Text>
+                  </View>
+                </View>
+              ))}
             </View>
-            <Text
-              style={[
-                lumoStyles.availability,
-                item.available && lumoStyles.availabilityReady,
-              ]}
-            >
-              {item.available ? 'READY' : 'UNAVAILABLE'}
-            </Text>
-          </View>
-            ))}
           </>
         ) : null}
       </ScrollView>
@@ -393,7 +819,179 @@ function ActionButton({
   );
 }
 
+function NotificationToggle({
+  title,
+  description,
+  value,
+  disabled,
+  onValueChange,
+}: {
+  title: string;
+  description: string;
+  value: boolean;
+  disabled: boolean;
+  onValueChange: (value: boolean) => void;
+}) {
+  const lumoStyles = useThemedStyles(styles);
+
+  return (
+    <View style={lumoStyles.notificationToggleRow}>
+      <View style={lumoStyles.notificationToggleCopy}>
+        <Text style={lumoStyles.notificationToggleTitle}>{title}</Text>
+        <Text style={lumoStyles.notificationToggleDescription}>{description}</Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onValueChange}
+        disabled={disabled}
+        trackColor={{ false: colors.border, true: colors.lime }}
+        thumbColor={value ? colors.bg : colors.muted}
+        ios_backgroundColor={colors.border}
+        accessibilityRole="switch"
+        accessibilityLabel={title}
+        accessibilityState={{ checked: value, disabled }}
+      />
+    </View>
+  );
+}
+
+function MessagingChoice({
+  title,
+  description,
+  value,
+  options,
+  disabled,
+  onValueChange,
+}: {
+  title: string;
+  description: string;
+  value: string;
+  options: readonly { value: string; label: string }[];
+  disabled: boolean;
+  onValueChange: (value: string) => void;
+}) {
+  const lumoStyles = useThemedStyles(styles);
+
+  return (
+    <View style={lumoStyles.messagingChoiceGroup}>
+      <Text style={lumoStyles.messagingChoiceTitle}>{title}</Text>
+      <Text style={lumoStyles.notificationToggleDescription}>{description}</Text>
+      <View style={lumoStyles.messagingChoiceOptions}>
+        {options.map((option) => {
+          const selected = value === option.value;
+          return (
+            <Pressable
+              key={option.value}
+              onPress={() => onValueChange(option.value)}
+              disabled={disabled || selected}
+              style={[
+                lumoStyles.messagingChoiceButton,
+                selected && lumoStyles.messagingChoiceButtonActive,
+                disabled && lumoStyles.disabled,
+              ]}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: selected, disabled }}
+            >
+              <Text
+                style={[
+                  lumoStyles.messagingChoiceButtonText,
+                  selected && lumoStyles.messagingChoiceButtonTextActive,
+                ]}
+              >
+                {option.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  messagingScreen: {
+    width: '100%',
+    maxWidth: 820,
+    minWidth: 0,
+    alignSelf: 'center',
+    paddingTop: 2,
+  },
+  messagingPanel: {
+    width: '100%',
+    alignSelf: 'stretch',
+    minWidth: 0,
+    paddingHorizontal: 15,
+    paddingTop: 14,
+    paddingBottom: 5,
+    marginBottom: 12,
+    borderRadius: 19,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  messagingPanelHeader: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingBottom: 12,
+    marginBottom: 2,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  messagingPanelIcon: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  messagingPanelTitle: {
+    fontSize: 14,
+    fontWeight: '900',
+    letterSpacing: 0.1,
+  },
+  storyStatusCard: {
+    width: '100%',
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    padding: 14,
+    marginBottom: 16,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  storyStatusIcon: {
+    width: 38,
+    height: 38,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  storyStatusCopy: { flex: 1, minWidth: 0, gap: 4 },
+  storyStatusTitle: { fontSize: 12, fontWeight: '900' },
+  storyStatusBody: { fontSize: 10, lineHeight: 15 },
+  storyLifetimeBadge: {
+    minWidth: 38,
+    height: 30,
+    paddingHorizontal: 8,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  storyLifetimeText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.4 },
+  messagingChoiceGroup: { gap: 8, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.border },
+  messagingChoiceTitle: { color: colors.text, fontSize: 12, fontWeight: '800' },
+  messagingChoiceOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 3 },
+  messagingChoiceButton: { minHeight: 33, justifyContent: 'center', paddingHorizontal: 11, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised },
+  messagingChoiceButtonActive: { borderColor: colors.lime, backgroundColor: colors.lime },
+  messagingChoiceButtonText: { color: colors.muted, fontSize: 10, fontWeight: '700' },
+  messagingChoiceButtonTextActive: { color: colors.bg, fontWeight: '900' },
   preferenceSection: { gap: 8, marginTop: 2 },
   preferenceHeading: { fontSize: 14, fontWeight: '800', marginBottom: 2 },
   preferenceHint: { fontSize: 10, lineHeight: 14, marginBottom: 4 },
@@ -411,7 +1009,17 @@ const styles = StyleSheet.create({
   languageCodeText: { fontSize: 10, fontWeight: '900', letterSpacing: 0.5 },
   languageChoiceTitle: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '800' },
   screen: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 12, paddingBottom: 24 },
+  content: {
+    flexGrow: 1,
+    width: '100%',
+    maxWidth: 920,
+    minWidth: 0,
+    alignSelf: 'center',
+    alignItems: 'stretch',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 32,
+  },
   center: {
     flex: 1,
     alignItems: 'center',
@@ -504,6 +1112,21 @@ const styles = StyleSheet.create({
     marginTop: 6,
     marginBottom: 10,
   },
+  preferenceLoading: { minHeight: 150, alignItems: 'center', justifyContent: 'center' },
+  preferenceSaving: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingTop: 12 },
+  notificationGroupTitle: { color: colors.muted, fontSize: 9, fontWeight: '900', letterSpacing: 1.1, marginTop: 14, marginBottom: 2 },
+  notificationToggleRow: {
+    minHeight: 66,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  notificationToggleCopy: { flex: 1, minWidth: 0, gap: 4 },
+  notificationToggleTitle: { color: colors.text, fontSize: 12, fontWeight: '800' },
+  notificationToggleDescription: { color: colors.muted, fontSize: 10, lineHeight: 15 },
   input: {
     minHeight: 46,
     paddingHorizontal: 12,
@@ -534,22 +1157,53 @@ const styles = StyleSheet.create({
     marginTop: 16,
     marginBottom: 7,
   },
+  itemListCard: {
+    width: '100%',
+    minWidth: 0,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    overflow: 'hidden',
+    marginBottom: 12,
+  },
   itemRow: {
+    width: '100%',
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 12,
+    paddingVertical: 13,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
-  itemCopy: { flex: 1 },
-  itemTitle: { color: colors.text, fontSize: 12, fontWeight: '800' },
-  itemDescription: { color: colors.muted, fontSize: 10, lineHeight: 15, marginTop: 4 },
+  itemRowLast: { borderBottomWidth: 0 },
+  itemIcon: {
+    width: 36,
+    height: 36,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+    borderWidth: 1,
+  },
+  itemCopy: { flex: 1, minWidth: 0, gap: 4 },
+  itemTitle: { minWidth: 0, flexShrink: 1, color: colors.text, fontSize: 12, fontWeight: '800' },
+  itemDescription: { minWidth: 0, flexShrink: 1, color: colors.muted, fontSize: 10, lineHeight: 15 },
+  availabilityPill: {
+    minHeight: 25,
+    flexShrink: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
   availability: {
     color: colors.muted,
     fontSize: 7,
     fontWeight: '900',
-    letterSpacing: 0.5,
+    letterSpacing: 0.35,
   },
-  availabilityReady: { color: colors.lime },
 });

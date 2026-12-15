@@ -10,9 +10,10 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Stack, useRouter } from 'expo-router';
 import { useAuth } from '../lib/auth';
+import { getUserFacingError } from '../lib/user-facing-error';
 import { colors } from '../lib/theme';
 import { getSavedAccounts, rememberAccount, type SavedAccount } from '../lib/saved-accounts';
 import { useThemedStyles } from "../lib/theme-styles";
@@ -95,7 +96,7 @@ export default function SwitchProfile() {
       setPassword('');
       router.replace('/(tabs)/profile');
     } catch (signInError) {
-      setError(signInError instanceof Error ? signInError.message : 'Could not switch account. Please try again.');
+      setError(getUserFacingError(signInError, { context: 'auth', operation: 'switch account' }));
     } finally {
       setBusy(false);
     }
