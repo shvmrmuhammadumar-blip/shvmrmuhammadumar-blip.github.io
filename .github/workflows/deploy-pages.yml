@@ -34,12 +34,10 @@ jobs:
         with:
           enablement: true
 
-      - name: Clone public project repositories
+      - name: Clone public portfolio preview builds
         run: |
           mkdir -p sites
-          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/neft.git sites/neft
-          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/market.git sites/market
-          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/barber.git sites/barber
+          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/portfolio.git sites/portfolio
 
       - name: Install LUMO dependencies
         run: npm ci
@@ -54,35 +52,43 @@ jobs:
       - name: Prepare LUMO GitHub Pages deep-link routing
         run: node scripts/prepare-pages-spa.mjs
 
-      - name: Build NEFT website
-        working-directory: sites/neft
-        run: |
-          npm ci
-          npm run typecheck
-          npx vite build --base /neft/
-
-      - name: Build Market website
-        working-directory: sites/market
-        run: |
-          npm ci
-          npm run typecheck
-          npx vite build --base /market/
-
-      - name: Build Barber website
-        working-directory: sites/barber
-        env:
-          FIGMA_PUBLIC_URL: /barber
-        run: |
-          npm ci
-          npm run typecheck
-          npm run build
-
       - name: Assemble project websites and root redirect
         run: |
           mkdir -p dist/neft dist/market dist/barber
-          cp -a sites/neft/dist/. dist/neft/
-          cp -a sites/market/dist/. dist/market/
-          cp -a sites/barber/dist/. dist/barber/
+          cp -a sites/portfolio/public/previews/neft/. dist/neft/
+          cp -a sites/portfolio/public/previews/market/. dist/market/
+          cp -a sites/portfolio/public/previews/barber/. dist/barber/
+
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const projects = ['neft', 'market', 'barber'];
+          const textExtensions = new Set([
+            '.html', '.js', '.css', '.json', '.svg', '.xml', '.txt', '.webmanifest',
+          ]);
+
+          function rewriteAssets(directory, project) {
+            for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+              const target = path.join(directory, entry.name);
+              if (entry.isDirectory()) {
+                rewriteAssets(target, project);
+                continue;
+              }
+
+              if (!textExtensions.has(path.extname(entry.name).toLowerCase())) continue;
+
+              const before = fs.readFileSync(target, 'utf8');
+              const from = `/portfolio/previews/${project}/`;
+              const after = before.split(from).join(`/${project}/`);
+              if (after !== before) fs.writeFileSync(target, after, 'utf8');
+            }
+          }
+
+          for (const project of projects) {
+            rewriteAssets(path.join('dist', project), project);
+          }
+          NODE
 
           cat > dist/index.html <<'EOF'
           <!doctype html>
