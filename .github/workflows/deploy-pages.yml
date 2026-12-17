@@ -1,4 +1,4 @@
-name: Deploy LUMO to GitHub Pages
+name: Deploy LUMO and project websites to GitHub Pages
 
 on:
   push:
@@ -19,32 +19,87 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source
+      - name: Checkout LUMO source
         uses: actions/checkout@v4
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
 
-      - name: Install dependencies
+      - name: Clone public project repositories
+        run: |
+          mkdir -p sites
+          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/neft.git sites/neft
+          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/market.git sites/market
+          git clone --depth 1 https://github.com/shvmrmuhammadumar-blip/barber.git sites/barber
+
+      - name: Install LUMO dependencies
         run: npm ci
 
-      - name: Export Expo web app
+      - name: Export LUMO web app
         run: npx expo export --platform web
         env:
           EXPO_PUBLIC_SUPABASE_URL: ${{ vars.EXPO_PUBLIC_SUPABASE_URL }}
           EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
           # Production uses the OpenStreetMap fallback; CARTO key is localhost-restricted.
 
-      - name: Prepare GitHub Pages deep-link routing
+      - name: Prepare LUMO GitHub Pages deep-link routing
         run: node scripts/prepare-pages-spa.mjs
+
+      - name: Build NEFT website
+        working-directory: sites/neft
+        run: |
+          npm ci
+          npm run typecheck
+          npx vite build --base /neft/
+
+      - name: Build Market website
+        working-directory: sites/market
+        run: |
+          npm ci
+          npm run typecheck
+          npx vite build --base /market/
+
+      - name: Build Barber website
+        working-directory: sites/barber
+        env:
+          FIGMA_PUBLIC_URL: /barber
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Assemble project websites and root redirect
+        run: |
+          mkdir -p dist/neft dist/market dist/barber
+          cp -a sites/neft/dist/. dist/neft/
+          cp -a sites/market/dist/. dist/market/
+          cp -a sites/barber/dist/. dist/barber/
+
+          cat > dist/index.html <<'EOF'
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta http-equiv="refresh" content="0;url=/neft/">
+            <link rel="canonical" href="/neft/">
+            <title>Opening NEFT</title>
+            <script>window.location.replace('/neft/');</script>
+          </head>
+          <body>
+            <p>Opening <a href="/neft/">NEFT</a>…</p>
+          </body>
+          </html>
+          EOF
 
       - name: Disable Jekyll processing
         run: touch dist/.nojekyll
