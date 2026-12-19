@@ -13,30 +13,41 @@ import {
   View,
 } from "react-native";
 import { useAuth } from "../../../lib/auth";
+import { normalizePhoneForCall } from "../../../lib/phone";
 import { canManageOfficialCatalog, getPlatformRoles, type PlatformRole } from "../../../lib/market-official";
 import {
   deleteOfficialOrder,
+  deletePortfolioInquiry,
   getOfficialOrders,
+  getPortfolioInquiries,
   setupOfficialTelegramBot,
   testOfficialTelegram,
   updateOfficialOrderStatus,
+  updatePortfolioInquiryStatus,
   type OfficialOrder,
+  type PortfolioInquiry,
+  type PortfolioInquiryStatus,
 } from "../../../lib/market-orders";
 import { colors } from "../../../lib/theme";
 import { useThemedStyles } from "../../../lib/theme-styles";
+import { usePreferences, type Locale } from "../../../lib/preferences";
+import { orderStatusText, orderText, type OrdersCopyKey } from "../../../lib/orders-localization";
+import { getUserFacingError } from "../../../lib/user-facing-error";
 
-type OrderTab = "new" | "orders";
+type OrderTab = "new" | "orders" | "portfolio";
 
-function price(value: number, currency: "USD" | "UZS") {
-  const formatted = new Intl.NumberFormat("en-US", {
+function price(value: number, currency: "USD" | "UZS", locale: Locale) {
+  const languageTag = locale === "uz" ? "uz-UZ" : locale === "ru" ? "ru-RU" : "en-US";
+  const formatted = new Intl.NumberFormat(languageTag, {
     minimumFractionDigits: currency === "USD" ? 2 : 0,
     maximumFractionDigits: currency === "USD" ? 2 : 0,
   }).format(Number(value) || 0);
   return currency === "USD" ? "$" + formatted : formatted + " UZS";
 }
 
-function dateLabel(value: string) {
-  return new Date(value).toLocaleString("en-GB", {
+function dateLabel(value: string, locale: Locale) {
+  const languageTag = locale === "uz" ? "uz-UZ" : locale === "ru" ? "ru-RU" : "en-GB";
+  return new Date(value).toLocaleString(languageTag, {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -49,12 +60,18 @@ export default function OfficialOrdersScreen() {
   const lumoStyles = useThemedStyles(styles);
   const router = useRouter();
   const { session } = useAuth();
+  const { locale } = usePreferences();
+  const tx = useCallback((key: OrdersCopyKey) => orderText(locale, key), [locale]);
   const userId = session?.user.id;
   const [roles, setRoles] = useState<PlatformRole[]>([]);
   const [orders, setOrders] = useState<OfficialOrder[]>([]);
+  const [portfolioInquiries, setPortfolioInquiries] = useState<PortfolioInquiry[]>([]);
   const [tab, setTab] = useState<OrderTab>("new");
   const [selectedOrder, setSelectedOrder] = useState<OfficialOrder | null>(null);
+  const [selectedInquiry, setSelectedInquiry] = useState<PortfolioInquiry | null>(null);
   const [detailVisible, setDetailVisible] = useState(false);
+  const [inquiryDetailVisible, setInquiryDetailVisible] = useState(false);
+  const [inquiryBusy, setInquiryBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -66,6 +83,7 @@ export default function OfficialOrdersScreen() {
     if (!userId) {
       setRoles([]);
       setOrders([]);
+      setPortfolioInquiries([]);
       setLoading(false);
       return;
     }
@@ -77,18 +95,24 @@ export default function OfficialOrdersScreen() {
       setRoles(nextRoles);
       if (!canManageOfficialCatalog(nextRoles)) {
         setOrders([]);
+        setPortfolioInquiries([]);
         return;
       }
-      const rows = await getOfficialOrders();
+      const [rows, inquiries] = await Promise.all([
+        getOfficialOrders(),
+        getPortfolioInquiries(),
+      ]);
       setOrders(rows);
+      setPortfolioInquiries(inquiries);
       setSelectedOrder((current) => current ? rows.find((item) => item.id === current.id) ?? null : null);
+      setSelectedInquiry((current) => current ? inquiries.find((item) => item.id === current.id) ?? null : null);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Could not load orders.");
+      setError(getUserFacingError(loadError, { locale, context: "load", fallback: tx("loadFailed"), operation: "load orders" }));
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [userId]);
+  }, [userId, locale, tx]);
 
   useFocusEffect(useCallback(() => {
     void load();
@@ -97,7 +121,74 @@ export default function OfficialOrdersScreen() {
   const newOrders = useMemo(() => orders.filter((item) => item.status === "new"), [orders]);
   const pastOrders = useMemo(() => orders, [orders]);
   const visibleOrders = tab === "new" ? newOrders : pastOrders;
+  const newPortfolioInquiries = useMemo(
+    () => portfolioInquiries.filter((item) => item.status === "new"),
+    [portfolioInquiries],
+  );
   const isManager = canManageOfficialCatalog(roles);
+
+  const openInquiry = (inquiry: PortfolioInquiry) => {
+    setSelectedInquiry(inquiry);
+    setInquiryDetailVisible(true);
+  };
+
+  const updateInquiry = async (nextStatus: PortfolioInquiryStatus) => {
+    if (!selectedInquiry) return;
+    setInquiryBusy(true);
+    try {
+      await updatePortfolioInquiryStatus(selectedInquiry.id, nextStatus);
+      const updated = {
+        ...selectedInquiry,
+        status: nextStatus,
+        updated_at: new Date().toISOString(),
+        contacted_at: nextStatus === "contacted" ? new Date().toISOString() : selectedInquiry.contacted_at,
+        completed_at: nextStatus === "completed" ? new Date().toISOString() : selectedInquiry.completed_at,
+      };
+      setPortfolioInquiries((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setSelectedInquiry(updated);
+    } catch (updateError) {
+      Alert.alert(tx("requestUpdateFailed"), getUserFacingError(updateError, { locale, context: "save", fallback: tx("updateRequestTryAgain"), operation: "update portfolio inquiry" }));
+    } finally {
+      setInquiryBusy(false);
+    }
+  };
+
+  const removeInquiry = () => {
+    if (!selectedInquiry) return;
+    Alert.alert(
+      tx("deleteRequestTitle"),
+      tx("deleteRequestBody"),
+      [
+        { text: tx("cancel"), style: "cancel" },
+        {
+          text: tx("delete"),
+          style: "destructive",
+          onPress: async () => {
+            setInquiryBusy(true);
+            try {
+              await deletePortfolioInquiry(selectedInquiry.id);
+              setPortfolioInquiries((current) => current.filter((item) => item.id !== selectedInquiry.id));
+              setSelectedInquiry(null);
+              setInquiryDetailVisible(false);
+            } catch (deleteError) {
+              Alert.alert(tx("deleteFailed"), getUserFacingError(deleteError, { locale, context: "delete", fallback: tx("deleteRequestFailed"), operation: "delete portfolio inquiry" }));
+            } finally {
+              setInquiryBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const callInquiryPhone = () => {
+    if (!selectedInquiry?.phone) return;
+    const number = normalizePhoneForCall(selectedInquiry.phone);
+    if (!number) return;
+    void Linking.openURL("tel:" + number).catch(() => {
+      Alert.alert(tx("callFailed"));
+    });
+  };
 
   const openOrder = async (order: OfficialOrder) => {
     setSelectedOrder(order);
@@ -110,7 +201,7 @@ export default function OfficialOrdersScreen() {
       setOrders((current) => current.map((item) => item.id === order.id ? updated : item));
       setSelectedOrder(updated);
     } catch (updateError) {
-      Alert.alert("Could not update order", updateError instanceof Error ? updateError.message : "Please try again.");
+      Alert.alert(tx("updateOrderFailed"), getUserFacingError(updateError, { locale, context: "save", fallback: tx("completeOrderFailed"), operation: "open official order" }));
     } finally {
       setBusy(false);
     }
@@ -125,7 +216,7 @@ export default function OfficialOrdersScreen() {
       setOrders((current) => current.map((item) => item.id === selectedOrder.id ? updated : item));
       setSelectedOrder(updated);
     } catch (updateError) {
-      Alert.alert("Update failed", updateError instanceof Error ? updateError.message : "Could not complete this order.");
+      Alert.alert(tx("updateOrderFailed"), getUserFacingError(updateError, { locale, context: "save", fallback: tx("completeOrderFailed"), operation: "complete official order" }));
     } finally {
       setBusy(false);
     }
@@ -134,12 +225,12 @@ export default function OfficialOrdersScreen() {
   const removeOrder = () => {
     if (!selectedOrder || selectedOrder.status !== "completed") return;
     Alert.alert(
-      "Delete order?",
-      "This permanently deletes the order from the LUMO database. This action cannot be undone.",
+      tx("deleteOrderTitle"),
+      tx("deleteOrderBody"),
       [
-        { text: "Cancel", style: "cancel" },
+        { text: tx("cancel"), style: "cancel" },
         {
-          text: "Delete permanently",
+          text: tx("deletePermanently"),
           style: "destructive",
           onPress: async () => {
             setBusy(true);
@@ -149,7 +240,7 @@ export default function OfficialOrdersScreen() {
               setSelectedOrder(null);
               setDetailVisible(false);
             } catch (deleteError) {
-              Alert.alert("Delete failed", deleteError instanceof Error ? deleteError.message : "Could not delete this order.");
+              Alert.alert(tx("deleteFailed"), getUserFacingError(deleteError, { locale, context: "delete", fallback: tx("deleteOrderFailed"), operation: "delete official order" }));
             } finally {
               setBusy(false);
             }
@@ -161,8 +252,11 @@ export default function OfficialOrdersScreen() {
 
   const callCustomer = () => {
     if (!selectedOrder?.customer_phone) return;
-    const number = selectedOrder.customer_phone.replace(/[^+\d]/g, "");
-    void Linking.openURL("tel:" + number);
+    const number = normalizePhoneForCall(selectedOrder.customer_phone);
+    if (!number) return;
+    void Linking.openURL("tel:" + number).catch(() => {
+      Alert.alert(tx("callFailed"));
+    });
   };
 
   const setupTelegramBot = async () => {
@@ -170,12 +264,11 @@ export default function OfficialOrdersScreen() {
     try {
       const result = await setupOfficialTelegramBot();
       Alert.alert(
-        "LUMO bot is ready",
-        (result.botUsername ? "@" + result.botUsername + " is connected. " : "") +
-          "The three persistent order buttons and Telegram commands have been installed.",
+        tx("botReady"),
+        (result.botUsername ? "@" + result.botUsername + " · " : "") + tx("botButtonsInstalled"),
       );
     } catch (setupError) {
-      Alert.alert("Bot setup failed", setupError instanceof Error ? setupError.message : "Could not configure the Telegram bot.");
+      Alert.alert(tx("botSetupFailed"), getUserFacingError(setupError, { locale, context: "save", fallback: tx("botSetupError"), operation: "configure Telegram bot" }));
     } finally {
       setSettingUpTelegram(false);
     }
@@ -185,25 +278,25 @@ export default function OfficialOrdersScreen() {
     setTestingTelegram(true);
     try {
       await testOfficialTelegram();
-      Alert.alert("Telegram connected", "LUMO test notification was delivered to your Telegram chat.");
+      Alert.alert(tx("telegramConnected"), tx("telegramDelivered"));
     } catch (testError) {
-      Alert.alert("Telegram test failed", testError instanceof Error ? testError.message : "Could not send a test message.");
+      Alert.alert(tx("telegramTestFailed"), getUserFacingError(testError, { locale, context: "send", fallback: tx("telegramTestError"), operation: "send Telegram test notification" }));
     } finally {
       setTestingTelegram(false);
     }
   };
 
   if (loading) {
-    return <View style={lumoStyles.center}><ActivityIndicator size="large" color={colors.accentStrong} /><Text style={lumoStyles.muted}>Loading orders...</Text></View>;
+    return <View style={lumoStyles.center}><ActivityIndicator size="large" color={colors.accentStrong} /><Text style={lumoStyles.muted}>{tx("loading")}</Text></View>;
   }
 
   if (!isManager) {
     return (
       <View style={lumoStyles.center}>
         <Ionicons name="lock-closed-outline" size={28} color={colors.accentStrong} />
-        <Text style={lumoStyles.title}>Access restricted</Text>
-        <Text style={lumoStyles.muted}>Order management is available to LUMO Owners, Admins and Developers.</Text>
-        <Pressable onPress={() => router.back()} style={lumoStyles.primaryButton}><Text style={lumoStyles.primaryButtonText}>Go back</Text></Pressable>
+        <Text style={lumoStyles.title}>{tx("accessRestricted")}</Text>
+        <Text style={lumoStyles.muted}>{tx("rolesOnly")}</Text>
+        <Pressable onPress={() => router.back()} style={lumoStyles.primaryButton}><Text style={lumoStyles.primaryButtonText}>{tx("goBack")}</Text></Pressable>
       </View>
     );
   }
@@ -216,9 +309,9 @@ export default function OfficialOrdersScreen() {
         </Pressable>
         <View style={lumoStyles.headerCopy}>
           <Text style={lumoStyles.eyebrow}>LUMO ORIGINALS</Text>
-          <Text style={lumoStyles.title}>Order management</Text>
+          <Text style={lumoStyles.title}>{tx("headerTitle")}</Text>
         </View>
-        <Pressable onPress={() => void load(true)} style={lumoStyles.headerIcon} accessibilityLabel="Refresh orders">
+        <Pressable onPress={() => void load(true)} style={lumoStyles.headerIcon} accessibilityLabel={tx("refreshOrders")}>
           {refreshing ? <ActivityIndicator size="small" color={colors.accentStrong} /> : <Ionicons name="refresh" size={18} color={colors.accentStrong} />}
         </Pressable>
       </View>
@@ -226,15 +319,15 @@ export default function OfficialOrdersScreen() {
       <View style={lumoStyles.summaryRow}>
         <View style={lumoStyles.summaryCard}>
           <Text style={lumoStyles.summaryValue}>{newOrders.length}</Text>
-          <Text style={lumoStyles.summaryLabel}>NEW ORDERS</Text>
+          <Text style={lumoStyles.summaryLabel}>{tx("newOrders")}</Text>
         </View>
         <View style={lumoStyles.summaryCard}>
           <Text style={lumoStyles.summaryValue}>{pastOrders.length}</Text>
-          <Text style={lumoStyles.summaryLabel}>ORDERS</Text>
+          <Text style={lumoStyles.summaryLabel}>{tx("orders")}</Text>
         </View>
         <View style={lumoStyles.summaryCard}>
           <Text style={lumoStyles.summaryValue}>{orders.filter((item) => item.status === "completed").length}</Text>
-          <Text style={lumoStyles.summaryLabel}>COMPLETED</Text>
+          <Text style={lumoStyles.summaryLabel}>{tx("completed")}</Text>
         </View>
       </View>
 
@@ -244,7 +337,7 @@ export default function OfficialOrdersScreen() {
         style={[lumoStyles.telegramTestButton, settingUpTelegram && lumoStyles.disabled]}
       >
         {settingUpTelegram ? <ActivityIndicator size="small" color={colors.accentStrong} /> : <Ionicons name="settings-outline" size={15} color={colors.accentStrong} />}
-        <Text style={lumoStyles.telegramTestText}>{settingUpTelegram ? "INSTALLING BOT COMMANDS..." : "INSTALL / REFRESH TELEGRAM BUTTONS"}</Text>
+        <Text style={lumoStyles.telegramTestText}>{settingUpTelegram ? tx("setupInProgress") : tx("setupTelegram")}</Text>
       </Pressable>
 
       <Pressable
@@ -253,47 +346,81 @@ export default function OfficialOrdersScreen() {
         style={[lumoStyles.telegramTestButton, lumoStyles.telegramTestSecondary, testingTelegram && lumoStyles.disabled]}
       >
         {testingTelegram ? <ActivityIndicator size="small" color={colors.muted} /> : <Ionicons name="paper-plane-outline" size={14} color={colors.muted} />}
-        <Text style={lumoStyles.telegramTestSecondaryText}>{testingTelegram ? "CHECKING..." : "TEST TELEGRAM NOTIFICATION"}</Text>
+        <Text style={lumoStyles.telegramTestSecondaryText}>{testingTelegram ? tx("testInProgress") : tx("testTelegram")}</Text>
       </Pressable>
 
       <View style={lumoStyles.tabs}>
         <Pressable onPress={() => setTab("new")} style={[lumoStyles.tab, tab === "new" && lumoStyles.tabActive]}>
-          <Text style={[lumoStyles.tabText, tab === "new" && lumoStyles.tabTextActive]}>NEW ORDERS</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[lumoStyles.tabText, tab === "new" && lumoStyles.tabTextActive]}>{tx("tabNew")}</Text>
           {newOrders.length > 0 ? <View style={lumoStyles.countPill}><Text style={lumoStyles.countText}>{newOrders.length}</Text></View> : null}
         </Pressable>
         <Pressable onPress={() => setTab("orders")} style={[lumoStyles.tab, tab === "orders" && lumoStyles.tabActive]}>
-          <Text style={[lumoStyles.tabText, tab === "orders" && lumoStyles.tabTextActive]}>ORDERS</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[lumoStyles.tabText, tab === "orders" && lumoStyles.tabTextActive]}>{tx("tabOrders")}</Text>
+        </Pressable>
+        <Pressable onPress={() => setTab("portfolio")} style={[lumoStyles.tab, tab === "portfolio" && lumoStyles.tabActive]}>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={[lumoStyles.tabText, tab === "portfolio" && lumoStyles.tabTextActive]}>{tx("tabPortfolio")}</Text>
+          {newPortfolioInquiries.length > 0 ? <View style={lumoStyles.countPill}><Text style={lumoStyles.countText}>{newPortfolioInquiries.length}</Text></View> : null}
         </Pressable>
       </View>
 
       {error ? (
         <View style={lumoStyles.errorPanel}>
-          <Text style={lumoStyles.errorTitle}>Could not load orders</Text>
+          <Text style={lumoStyles.errorTitle}>{tx("loadFailed")}</Text>
           <Text style={lumoStyles.muted}>{error}</Text>
-          <Pressable onPress={() => void load(true)} style={lumoStyles.retryButton}><Text style={lumoStyles.retryText}>Try again</Text></Pressable>
+          <Pressable onPress={() => void load(true)} style={lumoStyles.retryButton}><Text style={lumoStyles.retryText}>{tx("retry")}</Text></Pressable>
         </View>
+      ) : tab === "portfolio" ? (
+        <ScrollView contentContainerStyle={lumoStyles.listContent} showsVerticalScrollIndicator={false}>
+          {portfolioInquiries.length ? portfolioInquiries.map((inquiry) => (
+            <Pressable
+              key={inquiry.id}
+              onPress={() => openInquiry(inquiry)}
+              style={({ pressed }) => [lumoStyles.orderCard, pressed && lumoStyles.cardPressed]}
+            >
+              <View style={lumoStyles.orderTop}>
+                <Text style={lumoStyles.orderNumber}>{tx("portfolioRequest")}</Text>
+                <View style={[lumoStyles.statusPill, inquiry.status === "completed" ? lumoStyles.statusCompleted : inquiry.status === "contacted" ? lumoStyles.statusProcessing : lumoStyles.statusNew]}>
+                  <Text style={lumoStyles.statusText}>{orderStatusText(locale, inquiry.status)}</Text>
+                </View>
+              </View>
+              <Text style={lumoStyles.productName} numberOfLines={1}>{inquiry.full_name}</Text>
+              <Text style={lumoStyles.customerName}>{inquiry.phone} · {inquiry.locale.toUpperCase()}</Text>
+              <Text style={lumoStyles.inquiryPreview} numberOfLines={2}>{inquiry.project_description}</Text>
+              <View style={lumoStyles.orderBottom}>
+                <Text style={lumoStyles.orderDate}>{dateLabel(inquiry.created_at, locale)}</Text>
+                <Text style={lumoStyles.orderPrice}>{tx("website")}</Text>
+              </View>
+            </Pressable>
+          )) : (
+            <View style={lumoStyles.emptyState}>
+              <View style={lumoStyles.emptyIcon}><Ionicons name="documents-outline" size={28} color={colors.muted} /></View>
+              <Text style={lumoStyles.emptyTitle}>{tx("noPortfolioRequests")}</Text>
+              <Text style={lumoStyles.emptyText}>{tx("portfolioEmpty")}</Text>
+            </View>
+          )}
+        </ScrollView>
       ) : (
         <ScrollView contentContainerStyle={lumoStyles.listContent} showsVerticalScrollIndicator={false}>
           {visibleOrders.length ? visibleOrders.map((order) => (
             <Pressable key={order.id} onPress={() => void openOrder(order)} style={({ pressed }) => [lumoStyles.orderCard, pressed && lumoStyles.cardPressed]}>
               <View style={lumoStyles.orderTop}>
-                <Text style={lumoStyles.orderNumber}>ORDER #{order.id}</Text>
+                <Text style={lumoStyles.orderNumber}>{tx("orderNumber")}{order.id}</Text>
                 <View style={[lumoStyles.statusPill, order.status === "completed" ? lumoStyles.statusCompleted : order.status === "processing" ? lumoStyles.statusProcessing : lumoStyles.statusNew]}>
-                  <Text style={lumoStyles.statusText}>{order.status.toUpperCase()}</Text>
+                  <Text style={lumoStyles.statusText}>{orderStatusText(locale, order.status)}</Text>
                 </View>
               </View>
               <Text style={lumoStyles.productName} numberOfLines={1}>{order.product_name}</Text>
               <Text style={lumoStyles.customerName}>{order.customer_name} · {order.customer_phone}</Text>
               <View style={lumoStyles.orderBottom}>
-                <Text style={lumoStyles.orderDate}>{dateLabel(order.created_at)}</Text>
-                <Text style={lumoStyles.orderPrice}>{price(order.subtotal, order.currency)}</Text>
+                <Text style={lumoStyles.orderDate}>{dateLabel(order.created_at, locale)}</Text>
+                <Text style={lumoStyles.orderPrice}>{price(order.subtotal, order.currency, locale)}</Text>
               </View>
             </Pressable>
           )) : (
             <View style={lumoStyles.emptyState}>
               <View style={lumoStyles.emptyIcon}><Ionicons name={tab === "new" ? "mail-open-outline" : "receipt-outline"} size={28} color={colors.muted} /></View>
-              <Text style={lumoStyles.emptyTitle}>{tab === "new" ? "No new orders yet" : "No orders yet"}</Text>
-              <Text style={lumoStyles.emptyText}>{tab === "new" ? "New customer orders will appear here automatically." : "Orders you have opened will be listed here."}</Text>
+              <Text style={lumoStyles.emptyTitle}>{tab === "new" ? tx("noNewOrders") : tx("noOrders")}</Text>
+              <Text style={lumoStyles.emptyText}>{tab === "new" ? tx("newOrdersEmpty") : tx("openedOrdersEmpty")}</Text>
             </View>
           )}
         </ScrollView>
@@ -305,7 +432,7 @@ export default function OfficialOrdersScreen() {
             <View style={lumoStyles.sheetHandle} />
             <View style={lumoStyles.sheetHeader}>
               <View>
-                <Text style={lumoStyles.eyebrow}>LUMO / ORDER</Text>
+                <Text style={lumoStyles.eyebrow}>{tx("officialOrderEyebrow")}</Text>
                 <Text style={lumoStyles.sheetTitle}>#{selectedOrder?.id ?? "—"}</Text>
               </View>
               <Pressable onPress={() => setDetailVisible(false)} style={lumoStyles.headerIcon}>
@@ -315,45 +442,117 @@ export default function OfficialOrdersScreen() {
             {selectedOrder ? (
               <ScrollView contentContainerStyle={lumoStyles.detailContent} showsVerticalScrollIndicator={false}>
                 <View style={lumoStyles.detailProduct}>
-                  <Text style={lumoStyles.detailLabel}>PRODUCT</Text>
+                  <Text style={lumoStyles.detailLabel}>{tx("product")}</Text>
                   <Text style={lumoStyles.detailProductName}>{selectedOrder.product_name}</Text>
-                  <Text style={lumoStyles.detailMuted}>{selectedOrder.product_sku || "No SKU"} · {selectedOrder.variant_name || "Standard option"}</Text>
+                  <Text style={lumoStyles.detailMuted}>{selectedOrder.product_sku || tx("noSku")} · {selectedOrder.variant_name || tx("standardOption")}</Text>
                   <View style={lumoStyles.priceRow}>
-                    <Text style={lumoStyles.detailMuted}>{selectedOrder.quantity} × {price(selectedOrder.unit_price, selectedOrder.currency)}</Text>
-                    <Text style={lumoStyles.totalPrice}>{price(selectedOrder.subtotal, selectedOrder.currency)}</Text>
+                    <Text style={lumoStyles.detailMuted}>{selectedOrder.quantity} × {price(selectedOrder.unit_price, selectedOrder.currency, locale)}</Text>
+                    <Text style={lumoStyles.totalPrice}>{price(selectedOrder.subtotal, selectedOrder.currency, locale)}</Text>
                   </View>
                 </View>
 
                 <View style={lumoStyles.detailPanel}>
-                  <Text style={lumoStyles.detailLabel}>CUSTOMER</Text>
+                  <Text style={lumoStyles.detailLabel}>{tx("customer")}</Text>
                   <Text style={lumoStyles.detailPrimary}>{selectedOrder.customer_name}</Text>
                   <Text style={lumoStyles.detailPhone}>{selectedOrder.customer_phone}</Text>
                   {selectedOrder.customer_address ? <Text style={lumoStyles.detailMuted}>{selectedOrder.customer_address}</Text> : null}
                   {selectedOrder.customer_note ? <Text style={lumoStyles.detailNote}>“{selectedOrder.customer_note}”</Text> : null}
                   <Pressable onPress={callCustomer} style={lumoStyles.callCustomer}>
                     <Ionicons name="call-outline" size={16} color={colors.bg} />
-                    <Text style={lumoStyles.callCustomerText}>CALL CUSTOMER</Text>
+                    <Text style={lumoStyles.callCustomerText}>{tx("callCustomer")}</Text>
                   </Pressable>
                 </View>
 
                 <View style={lumoStyles.detailPanel}>
-                  <Text style={lumoStyles.detailLabel}>ORDER DETAILS</Text>
-                  <View style={lumoStyles.detailLine}><Text style={lumoStyles.detailMuted}>Placed</Text><Text style={lumoStyles.detailValue}>{dateLabel(selectedOrder.created_at)}</Text></View>
-                  <View style={lumoStyles.detailLine}><Text style={lumoStyles.detailMuted}>Status</Text><Text style={lumoStyles.detailValue}>{selectedOrder.status.toUpperCase()}</Text></View>
-                  <View style={lumoStyles.detailLine}><Text style={lumoStyles.detailMuted}>Telegram</Text><Text style={lumoStyles.detailValue}>{selectedOrder.notification_status.toUpperCase()}</Text></View>
+                  <Text style={lumoStyles.detailLabel}>{tx("orderDetails")}</Text>
+                  <View style={lumoStyles.detailLine}><Text style={lumoStyles.detailMuted}>{tx("placed")}</Text><Text style={lumoStyles.detailValue}>{dateLabel(selectedOrder.created_at, locale)}</Text></View>
+                  <View style={lumoStyles.detailLine}><Text style={lumoStyles.detailMuted}>{tx("status")}</Text><Text style={lumoStyles.detailValue}>{orderStatusText(locale, selectedOrder.status)}</Text></View>
+                  <View style={lumoStyles.detailLine}><Text style={lumoStyles.detailMuted}>Telegram</Text><Text style={lumoStyles.detailValue}>{orderStatusText(locale, selectedOrder.notification_status)}</Text></View>
                 </View>
 
                 {selectedOrder.status !== "completed" ? (
                   <Pressable onPress={() => void markCompleted()} disabled={busy} style={[lumoStyles.completeButton, busy && lumoStyles.disabled]}>
                     {busy ? <ActivityIndicator size="small" color={colors.bg} /> : <Ionicons name="checkmark-circle-outline" size={18} color={colors.bg} />}
-                    <Text style={lumoStyles.completeButtonText}>MARK AS COMPLETED</Text>
+                    <Text style={lumoStyles.completeButtonText}>{tx("markCompleted")}</Text>
                   </Pressable>
                 ) : (
                   <Pressable onPress={removeOrder} disabled={busy} style={[lumoStyles.deleteButton, busy && lumoStyles.disabled]}>
                     <Ionicons name="trash-outline" size={17} color={colors.like} />
-                    <Text style={lumoStyles.deleteButtonText}>DELETE ORDER</Text>
+                    <Text style={lumoStyles.deleteButtonText}>{tx("deleteOrder")}</Text>
                   </Pressable>
                 )}
+              </ScrollView>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={inquiryDetailVisible} transparent animationType="slide" onRequestClose={() => setInquiryDetailVisible(false)}>
+        <View style={lumoStyles.modalBackdrop}>
+          <View style={lumoStyles.detailSheet}>
+            <View style={lumoStyles.sheetHandle} />
+            <View style={lumoStyles.sheetHeader}>
+              <View>
+                <Text style={lumoStyles.eyebrow}>{tx("portfolioRequestEyebrow")}</Text>
+                <Text style={lumoStyles.sheetTitle}>{tx("inquiryTitle")}</Text>
+              </View>
+              <Pressable onPress={() => setInquiryDetailVisible(false)} style={lumoStyles.headerIcon}>
+                <Ionicons name="close" size={19} color={colors.text} />
+              </Pressable>
+            </View>
+            {selectedInquiry ? (
+              <ScrollView contentContainerStyle={lumoStyles.detailContent} showsVerticalScrollIndicator={false}>
+                <View style={lumoStyles.detailPanel}>
+                  <Text style={lumoStyles.detailLabel}>{tx("contact")}</Text>
+                  <Text style={lumoStyles.detailPrimary}>{selectedInquiry.full_name}</Text>
+                  <Text style={lumoStyles.detailPhone}>{selectedInquiry.phone}</Text>
+                  <View style={lumoStyles.detailLine}>
+                    <Text style={lumoStyles.detailMuted}>{tx("status")}</Text>
+                    <Text style={lumoStyles.detailValue}>{orderStatusText(locale, selectedInquiry.status)}</Text>
+                  </View>
+                  <View style={lumoStyles.detailLine}>
+                    <Text style={lumoStyles.detailMuted}>{tx("language")}</Text>
+                    <Text style={lumoStyles.detailValue}>{selectedInquiry.locale.toUpperCase()}</Text>
+                  </View>
+                  <View style={lumoStyles.detailLine}>
+                    <Text style={lumoStyles.detailMuted}>{tx("received")}</Text>
+                    <Text style={lumoStyles.detailValue}>{dateLabel(selectedInquiry.created_at, locale)}</Text>
+                  </View>
+                  <Pressable onPress={callInquiryPhone} style={lumoStyles.callCustomer}>
+                    <Ionicons name="call-outline" size={16} color={colors.bg} />
+                    <Text style={lumoStyles.callCustomerText}>{tx("callClient")}</Text>
+                  </Pressable>
+                </View>
+
+                <View style={lumoStyles.detailPanel}>
+                  <Text style={lumoStyles.detailLabel}>{tx("projectDescription")}</Text>
+                  <Text style={lumoStyles.inquiryDescription}>{selectedInquiry.project_description}</Text>
+                </View>
+
+                {selectedInquiry.status === "new" ? (
+                  <Pressable
+                    onPress={() => void updateInquiry("contacted")}
+                    disabled={inquiryBusy}
+                    style={[lumoStyles.completeButton, inquiryBusy && lumoStyles.disabled]}
+                  >
+                    {inquiryBusy ? <ActivityIndicator size="small" color={colors.bg} /> : <Ionicons name="chatbubble-ellipses-outline" size={17} color={colors.bg} />}
+                    <Text style={lumoStyles.completeButtonText}>{tx("markContacted")}</Text>
+                  </Pressable>
+                ) : selectedInquiry.status === "contacted" ? (
+                  <Pressable
+                    onPress={() => void updateInquiry("completed")}
+                    disabled={inquiryBusy}
+                    style={[lumoStyles.completeButton, inquiryBusy && lumoStyles.disabled]}
+                  >
+                    {inquiryBusy ? <ActivityIndicator size="small" color={colors.bg} /> : <Ionicons name="checkmark-circle-outline" size={18} color={colors.bg} />}
+                    <Text style={lumoStyles.completeButtonText}>{tx("markCompleted")}</Text>
+                  </Pressable>
+                ) : null}
+
+                <Pressable onPress={removeInquiry} disabled={inquiryBusy} style={[lumoStyles.deleteButton, inquiryBusy && lumoStyles.disabled]}>
+                  <Ionicons name="trash-outline" size={17} color={colors.like} />
+                  <Text style={lumoStyles.deleteButtonText}>{tx("deleteRequest")}</Text>
+                </Pressable>
               </ScrollView>
             ) : null}
           </View>
@@ -398,6 +597,8 @@ const styles = StyleSheet.create({
   statusText: { color: colors.text, fontSize: 7, fontWeight: "900", letterSpacing: 0.6 },
   productName: { color: colors.text, fontSize: 13, fontWeight: "900" },
   customerName: { color: colors.muted, fontSize: 9 },
+  inquiryPreview: { color: colors.muted, fontSize: 10, lineHeight: 16 },
+  inquiryDescription: { color: colors.text, fontSize: 11, lineHeight: 19, flexShrink: 1 },
   orderBottom: { marginTop: 4, paddingTop: 9, borderTopWidth: 1, borderTopColor: colors.border, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 9 },
   orderDate: { color: colors.dim, fontSize: 8 },
   orderPrice: { color: colors.accentStrong, fontSize: 12, fontWeight: "900" },

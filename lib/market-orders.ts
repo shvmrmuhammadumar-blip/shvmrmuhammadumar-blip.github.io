@@ -130,3 +130,57 @@ export async function deleteOfficialOrder(orderId: number): Promise<void> {
     .eq("id", orderId);
   if (error) throw error;
 }
+
+
+export type PortfolioInquiryStatus = "new" | "contacted" | "completed" | "spam";
+
+export type PortfolioInquiry = {
+  id: string;
+  full_name: string;
+  phone: string;
+  project_description: string;
+  service: string;
+  locale: "uz" | "ru" | "en";
+  source: "portfolio";
+  status: PortfolioInquiryStatus;
+  created_at: string;
+  updated_at: string;
+  contacted_at: string | null;
+  completed_at: string | null;
+};
+
+export async function getPortfolioInquiries(): Promise<PortfolioInquiry[]> {
+  const { data, error } = await db
+    .from("portfolio_inquiries")
+    .select("*")
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  return (data ?? []) as PortfolioInquiry[];
+}
+
+export async function updatePortfolioInquiryStatus(
+  inquiryId: string,
+  status: PortfolioInquiryStatus,
+): Promise<void> {
+  const now = new Date().toISOString();
+  const update: Record<string, string | null> = {
+    status,
+    updated_at: now,
+  };
+  if (status === "contacted") update.contacted_at = now;
+  if (status === "completed") update.completed_at = now;
+
+  const { error } = await db
+    .from("portfolio_inquiries")
+    .update(update)
+    .eq("id", inquiryId);
+  if (error) throw error;
+}
+
+export async function deletePortfolioInquiry(inquiryId: string): Promise<void> {
+  const { error } = await db
+    .from("portfolio_inquiries")
+    .delete()
+    .eq("id", inquiryId);
+  if (error) throw error;
+}
